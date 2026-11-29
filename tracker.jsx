@@ -440,6 +440,11 @@ function catalogBadge(card) {
   if (window.MODE !== "tb") return null;
   if (card.checklistAliasOf) return React.createElement("span", {className:"ml-1 text-[9px] text-gray-400",title:"Counted under checklist entry " + card.checklistAliasOf}, "Linked record");
   var info = window.CardCatalog.getInfo(card);
+  var meta = card.catalogMeta || {};
+  if (info.issueType === "standard" && meta.printRunType === "unnumbered_base" && Number.isSafeInteger(meta.manufacturerPrintRun) && meta.manufacturerPrintRun > 0) {
+    var source = window.CardCatalog.safeUrl(meta.sourceUrl);
+    return React.createElement(source ? "a" : "span", Object.assign({className:"ml-1 inline-block text-[9px] text-slate-300",title:"Manufacturer print run; not individually serial numbered"}, source ? {href:source,target:"_blank",rel:"noopener noreferrer",onClick:function(e){e.stopPropagation();}} : {}), "PR " + meta.manufacturerPrintRun.toLocaleString());
+  }
   if (info.issueType === "standard" && info.verification !== "unverified") return null;
   var label = window.CardCatalog.isProof(card) ? "Proof · " + (info.signature === "unknown" ? "signature unconfirmed" : info.signature) : info.issueType === "custom" ? "Custom" : "Review";
   return React.createElement("span", {className:"ml-1 inline-block rounded px-1 text-[9px] text-violet-300 bg-violet-950/70",title:window.CardCatalog.kindLabel(info.issueType)}, label);
