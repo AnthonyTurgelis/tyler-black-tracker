@@ -4400,12 +4400,13 @@ function SyncPanel({ cards, touchupCards, cardDetails, syncIndex, setSyncIndex, 
 function COMCScannerPanel(props) {
   var pricingEnabled = window.MODE === "tb";
   var cards = props.cards, statuses = props.statuses, cardDetails = props.cardDetails;
-  var multiSubject = cards.some(function(c) { return !!(c.player || c.subject || c.playerName); });
+  // A manually added Tyler Black card with subject metadata must not switch the entire catalogue into multi-subject mode.
+  var multiSubject = window.MODE !== "tb";
   var scanRoster = multiSubject ? panelRoster() : {};
   function subjectNames(text) { return multiSubject ? window.CollectionScanner.subjects(text, cards, scanRoster) : (/\btyler\s+black\b/i.test(text) ? ["Tyler Black"] : []); }
   function acceptsSubject(text) { return subjectNames(text).length === 1; }
   function scanEvidence(p) { return window.ScanCurrency.infer(p, {page:scanPage, fallbackCurrency:scanCurrency}); }
-  function genericListings(text, source) { return window.CollectionScanner.parseListings(text, {source:source,cards:cards,roster:scanRoster,fallbackCurrency:scanCurrency}); }
+  function genericListings(text, source) { return window.CollectionScanner.parseListings(text, {source:source,cards:multiSubject ? cards : [{subject:"Tyler Black"}],roster:scanRoster,fallbackCurrency:scanCurrency}); }
   var updateCardDetail = props.updateCardDetail, setCardStatus = props.setCardStatus;
   var setDetailedCardId = props.setDetailedCardId, setActiveTab = props.setActiveTab;
   var persistedState = props.persistedState, onStateChange = props.onStateChange;
@@ -5203,8 +5204,12 @@ function COMCScannerPanel(props) {
           }
         }
         var moneyLine = (/[$£€¥]|\b(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)\b/i.test(jl) || /^\d+[.,]\d{2}$/.test(jl)) && /^(?:US|CA|C|CAN|AU|A|NZ|HK|SG|USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)?\s*[$£€¥]?[\d,.]+(?:\s*(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD))?(?:\s*\(.*\))?$/i.test(jl) ? window.ScanCurrency.parseMoney(jl) : null;
+        // eBay sale prices can be copied as two adjacent amounts (sale then original).
+        if (!moneyLine && /^(?:(?:US|CA|C|CAN|AU|A|NZ|HK|SG)\s*)?[$£€¥]\s*\d[\d,.]*\s*(?:(?:US|CA|C|CAN|AU|A|NZ|HK|SG)\s*)?[$£€¥]\s*\d[\d,.]*$/i.test(jl)) {
+          moneyLine = window.ScanCurrency.parseMoney(jl);
+        }
         if (moneyLine && !moneyLine.conflict && moneyLine.amount != null) {
-          if (!price) { price = String(moneyLine.amount); rawPrice = jl; }
+          if (!price) { price = String(moneyLine.amount); rawPrice = moneyLine.rawPrice; }
           else if (!binPrice) binPrice = String(moneyLine.amount);
           continue;
         }
@@ -5216,7 +5221,7 @@ function COMCScannerPanel(props) {
         }
         if (/^Buy It Now/.test(jl)) { listingType = listingType || "bin"; continue; }
         if (/^or Best Offer/.test(jl)) { if (!listingType) listingType = "best_offer"; continue; }
-        if (/^(?:delivery|shipping|postage)\s*:/i.test(jl) || /(?:delivery|shipping|postage)(?:\s+estimate)?$/i.test(jl)) {
+        if (/^(?:delivery|shipping|postage)\s*:/i.test(jl) || /(?:delivery|shipping|postage)(?:\s+estimate)?$/i.test(jl) || /^free\s+(?:delivery|shipping|postage)\b/i.test(jl)) {
           if (/\bfree\b/i.test(jl)) { shipping = "Free"; shippingNum = 0; }
           else { var sm2 = window.ScanCurrency.parseMoney(jl); if (sm2 && sm2.amount != null && !sm2.conflict) { shipping = jl; shippingNum = sm2.amount; shippingCurrency = sm2.currency; } }
           continue;
@@ -6214,6 +6219,77 @@ function COMCScannerPanel(props) {
     }
     return results;
   }
+  function matchTylerEbay(p, cards) {
+    var title = String(p.rawSet || "");
+    if (!/\btyler\s+black\b/i.test(title) || !p.year) return null;
+    function words(value) {
+      return String(value || "").toLowerCase().replace(/\(not_on_tcdb\)/g,"")
+        .replace(/\bbowman['’]s\b/g,"bowmans").replace(/\btopps tier\s*1\b/g,"topps tier one")
+        .replace(/\bcosmic chrome\b/g,"chrome cosmic").replace(/\bbowman chrome draft\b/g,"bowman draft chrome")
+        .replace(/\bray[\s-]*wave\b/g,"raywave").replace(/\bx[\s-]*fractors?\b/g,"xfractor")
+        .replace(/\blava[\s-]*lamp\b/g,"lavalamp").replace(/\bmini[\s-]*diamond\b/g,"minidiamond")
+        .replace(/\b(?:autographs?|autos?|au|signatures?|signed)\b/g,"auto")
+        .replace(/\b(?:refractors?|ref)\b/g,"refractor").replace(/\bvariations\b/g,"variation")
+        .replace(/\bplates\b/g,"plate").replace(/\b(?:patch(?:es)?|jerseys?|relics?|swatches?|threads?)\b/g,"swatch")
+        .replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ");
+    }
+    function number(value){return String(value || "").toLowerCase().replace(/[^a-z0-9]/g,"");}
+    function contains(hay,needle){return !!needle && (" "+hay+" ").includes(" "+needle+" ");}
+    var raw = words(title.replace(/\btyler\s+black\b/ig," ").replace(/(?:#\s*)?\b\d+\s*\/\s*\d+\b|#?\s*\/\s*\d+\b/g," "));
+    var isProof = /\b(?:pre[\s-]*production|proof|prototype|artist proof)\b/i.test(title);
+    var available = cards.filter(function(c){
+      return !c.archived && !c.isTestCard && !c.checklistAliasOf && !(typeof HIDDEN_DUPES !== "undefined" && HIDDEN_DUPES.has(c.id)) &&
+        cardYear(c) === String(p.year) && !!window.CardCatalog.isProof(c) === isProof;
+    });
+    var cardNo = number(p.cardNo || p.cardNoClean), run = String(p.printRun || "");
+    if (cardNo) available = available.filter(function(c){return number(c.cardNumber)===cardNo;});
+    if (!available.length) return null;
+    var productRank = available.map(function(c){
+      var product = words(c.product.replace(/^\d{4}\s+/,""));
+      return {card:c,product:product,rank:contains(raw,product)?100+product.length:(words(p.product)===product?70:0)};
+    });
+    var highest = Math.max.apply(null,productRank.map(function(c){return c.rank;}));
+    if (!highest) {var suggestion=matchEbayByTitleScan(p,available);return suggestion?Object.assign({},suggestion,{score:80}):null;}
+    var pool = productRank.filter(function(c){return c.rank===highest;});
+    if (run) {
+      var sameRun=pool.filter(function(c){return String(c.card.copies || "")===run;});
+      if (!sameRun.length) return null;
+      pool=sameRun;
+    } else {
+      var unnumbered=pool.filter(function(c){return !c.card.copies;});
+      if (unnumbered.length) pool=unnumbered;
+    }
+    // The player's surname is not evidence for a Black parallel.
+    var marker = /^(?:gold|silver|black|white|red|blue|green|purple|orange|pink|aqua|yellow|magenta|cyan|teal|bronze|platinum|rose|carolina|holo|foil|foilboard|rainbow|sandglitter|diamante|crackle|wood|canvas|camo|refractor|xfractor|prism|prizm|mojo|raywave|wave|lavalamp|minidiamond|speckle|shimmer|sparkle|negative|sepia|variation|mirror|auto|swatch|plate|printing|superfractor|foilfractor|frozenfractor|sapphire|chrome|proof|crystal|laser|diecut|image|independence|vintage|stock|border|zebra|tiger|nebula|cosmic|atomic|golden|blackout|holographic|logo|cherry|blossom)$/;
+    var noise = /^(?:base|rc|rookie|rookies|card|cards|prospect|prospects|draft|pick|picks|brewers|milwaukee|mlb|baseball|topps|panini|leaf|series|1st|first|edition|the|of|and|sp|ssp|sn|nm|mint|psa|bgs|sgc|free|shipping|delivery|numbered)$/;
+    var ranked = pool.map(function(entry){
+      var c=entry.card, rest=(" "+raw+" ").replace(" "+entry.product+" "," ").trim();
+      var n=words(c.cardNumber); if(n) rest=(" "+rest+" ").replace(" "+n+" "," ").trim();
+      var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base"), variantWords=new Set(variant.split(" "));
+      var stated=Array.from(titleWords).filter(function(w){return marker.test(w);});
+      var contrad=stated.some(function(w){return !variantWords.has(w);});
+      var required=Array.from(variantWords).filter(function(w){return w && !noise.test(w) && !/^\d+$/.test(w);});
+      var full=!contrad && required.every(function(w){return titleWords.has(w);});
+      if((variant==="base" || !variant) && stated.length) full=false;
+      return {card:c,full:full,contrad:contrad,specificity:required.length};
+    });
+    var plausible=ranked.filter(function(r){return !r.contrad;});
+    var full=plausible.filter(function(r){return r.full;});
+    var selected=null;
+    if(full.length){
+      var specificity=Math.max.apply(null,full.map(function(r){return r.specificity;}));
+      var best=full.filter(function(r){return r.specificity===specificity;});
+      if(best.length===1) selected=best[0];
+    }
+    if(!selected && plausible.length===1) selected=plausible[0];
+    if(selected && run!=="1" && (run || !selected.card.copies || selected.full) &&
+       (cardNo || new Set(pool.map(function(r){return number(r.card.cardNumber);})).size===1 || selected.full && full.length===1 && selected.specificity>0)) {
+      return {card:selected.card,score:100};
+    }
+    var suggestion=matchEbayByTitleScan(p,(plausible.length?plausible:ranked).map(function(r){return r.card;}));
+    return suggestion ? Object.assign({},suggestion,{score:80}) : null;
+  }
+
   function matchToCards(p) {
     if (multiSubject) {
       var scopedOverride = COMC_OVERRIDES[pinKey(p)];
@@ -6231,6 +6307,8 @@ function COMCScannerPanel(props) {
         }
       }
     }
+    if (window.MODE === "tb" && p.source === "eBay" && p.rawSet) return matchTylerEbay(p,cards);
+
     // Priority 2 (eBay/Whatnot): Full title-scan matching against all DB cards for this year
     if ((p.source === "eBay" || p.source === "Whatnot" || p.source === "130point") && p.rawSet) {
       var ebResult = matchEbayByTitleScan(p, cards);

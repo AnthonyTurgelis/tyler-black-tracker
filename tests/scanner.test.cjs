@@ -234,3 +234,32 @@ test('legacy eBay clipboard accepts markerless listings, labeled bids and actual
   assert.equal(receipt.recordType,'purchase'); assert.equal(receipt.orderNum,'00-00000-00001');
   assert.equal(receipt.price,'12.5');
 });
+
+
+test('Tyler Black mode does not depend on custom-card subject metadata; discounted price and free delivery parse',()=>{
+  assert.match(source,/var multiSubject = window\.MODE !== "tb";/);
+  const f=legacyFunctions(['parseEbaySearchResults']);
+  const rows=f.parseEbaySearchResults('Deliver to 73099\n2024 Topps Chrome Update Tyler Black #RA-TB Purple Speckle Ref /299 Opens in a new window or tab\nUS $6.36US $7.95\n+$0.78 delivery\n2024 Topps Heritage #578 Tyler Black Opens in a new window or tab\nUS $1.49\nFree delivery in 2-4 days');
+  assert.equal(rows.length,2); assert.equal(rows[0].price,'6.36'); assert.equal(market.scanPrice(rows[0]).amount,7.14); assert.equal(rows[1].shippingNum,0);
+});
+test('Tyler Black actual catalogue eBay clipboard to exact card ID integration',()=>{
+  const W={MODE:'tb',CardCatalog:require('../catalog-utils'),ScanCurrency:currency,TrackerMarket:market,CollectionScanner:scan};
+  const raw=JSON.parse(source.split('\n')[1].slice('const RAW_DATA = '.length,-1));
+  const cards=require('../catalog-corrections').apply(raw.c.map((c,i)=>({id:i+1,product:raw.p[c[0]],cardNumber:c[1],cardSet:c[2],copies:c[3]})).filter(c=>c.id!==1).concat(require('../catalog-2026')));
+  cards.push({id:'custom',product:'2024 Topps Heritage',cardNumber:'578',cardSet:'Proof',subject:'Tyler Black',issueType:'pre_production_proof'});
+  const vars=['EBAY_PRODUCTS','EBAY_NOT_TB','EBAY_SPORT_EXCLUDE','PRODUCT_MAP','VARIANT_NORMALIZE'].map(name=>{const start=source.indexOf('  var '+name+' = ');return source.slice(start,source.indexOf(';\n',start)+1);}).join('\n');
+  const hidden=source.match(/const TB_HIDDEN_DUPES = new Set\(\[[^\]]+\]\);/)[0];
+  const extract=(name,indent='  ')=>{const start=source.indexOf(indent+'function '+name+'(');return source.slice(start,source.indexOf('\n'+indent+'}\n',start)+indent.length+3);};
+  const ctx={window:W,cards,multiSubject:false,scanCurrency:'USD',COMC_OVERRIDES:{},scanRoster:{},acceptsSubject:t=>/\btyler\s+black\b/i.test(t),parsedCurrency:p=>currency.infer(p).currency,genericListings:(t,s)=>scan.parseListings(t,{cards:[{subject:'Tyler Black'}],source:s})};
+  vm.createContext(ctx);
+  vm.runInContext(vars+'\n'+hidden+'\nconst HIDDEN_DUPES=TB_HIDDEN_DUPES;',ctx);
+  for(const n of ['cardYear','cardHasAutograph','listingHasAutograph'])vm.runInContext(extract(n,''),ctx);
+  for(const n of ['norm','wordsMatch','normVariant','variantAlternatives','parseEbayTitle','parseEbaySearchResults','parseEbayClipboard','matchEbayByTitleScan','matchTylerEbay','matchToCards','comcKey','pinKey'])vm.runInContext(extract(n),ctx);
+  const fixtures=[["2026 Topps Update #US138 Tyler Black Gold #/50","0.99","+$3.00 delivery",null],["Tyler Black - 2024 Bowman Chrome Refractor /499 #63 Rookie (RC) FREE SHIPPING!!","2.95","Free delivery",671],["2024 Panini Three And Two Baseball Tyler Black Patch Auto /10","10.00","+$5.63 delivery",null],["2021 BOWMAN CHROME DRAFT TYLER BLACK #CDA-TB 1st RC AUTO MILWAUKEE BREWERS","11.99","+$1.50 delivery",11],["2024 Topps Heritage #578 Tyler Black RC Milwaukee Brewers","1.49","Free delivery in 2-4 days",1215],["2024 Topps Chrome Update Auto Tyler Black #RA-TB Purple Speckle Ref /299 AU, RC","6.36$7.95","+$0.78 delivery",1089],["Topps 2022 Bowman Sterling Prospect Autographs Tyler Black #PA-TB Auto (RC)","4.99","+$1.36 delivery",464],["2021 Bowman Draft Chrome Tyler Black Auto 1st Bowman CDA-TB Milwaukee Brewers","13.49$14.99","+$1.36 delivery",11],["2026 Topps Update Series Tyler Black #US138 Black Sandglitter 10/10 Brewers SP","30.00","+$6.65 delivery",2036],["2022 Topps Bowman Chrome TYLER BLACK Mega Box Mojo Auto #BMA-TB","5.09$5.99","+$1.49 delivery",434],["2025 Topps Pristine - Autographs Tyler Black #PA-TB (AU)","5.00","+$1.36 delivery",1423],["Tyler Black 2025 Bowman Blue Auto #PRV-TB /150","9.00","Free delivery",1394],["2023 Donruss Tyler Black Blue Milwaukee Brewers","1.59","Free delivery",null],["TYLER BLACK - 2024 Topps Stadium Club - #177 - Red Foil - RC Brewers","0.99","+$1.99 delivery",1025],["2024 Stadium Club #177 Tyler Black Chrome Refractor","3.99","Free delivery",1014]];
+  const paste='Deliver to 73099\n'+fixtures.map(([title,price,ship])=>title+' Opens in a new window or tab\nPre-Owned\n$'+price+'\nBuy It Now\n'+ship+'\nLocated in United States').join('\n');
+  const rows=ctx.parseEbayClipboard(paste);
+  assert.equal(rows.length,fixtures.length);
+  rows.forEach((p,i)=>{assert.equal(p.rawSet,fixtures[i][0]);const result=ctx.matchToCards(p),expected=fixtures[i][3];if(expected==null)assert.ok(!result||result.score<90,p.rawSet);else{assert.equal(result?.card.id,expected,p.rawSet);assert.ok(result.score>=90,p.rawSet);}assert.equal(p.price,String(Number(fixtures[i][1].split('$')[0])));});
+  for(const title of ['2024 Topps Chrome Update Tyler Black Black Refractor /10','2024 Topps Chrome Update Tyler Black #USC174 Black Refractor /999','2024 Topps Chrome Update Tyler Black #USC174 Black Refractor /1']){const m=ctx.matchToCards(ctx.parseEbayTitle(title));assert.ok(!m||m.score<90,title);}
+  assert.equal(ctx.matchToCards(ctx.parseEbayTitle('2024 Topps Chrome Update Tyler Black #USC174 Black Refractor /10')).card.id,1098);
+});
