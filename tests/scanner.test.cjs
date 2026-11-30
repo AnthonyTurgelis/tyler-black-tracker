@@ -215,3 +215,22 @@ test('eBay clipboard lines resolve the ship-to ZIP or postal code for item and p
     }
   }
 });
+
+
+test('legacy eBay clipboard accepts markerless listings, labeled bids and actual receipts without mixing them', () => {
+  const title='2024 Topps Heritage #578 Tyler Black', fixture=[{subject:'Tyler Black'}];
+  const f=legacyFunctions(['parseEbaySearchResults','parseEbayClipboard','detectMode'],{
+    genericListings:(text,source)=>scan.parseListings(text,{cards:fixture,source})
+  });
+  for (const marker of ['', ' Opens in a new window or tab']) {
+    const [r]=f.parseEbayClipboard('Ship to Canada\n'+title+marker+'\nCurrent bid: C $12.50\n3 bids\n+C $2.25 shipping');
+    assert.equal(r.listingType,'auction'); assert.notEqual(r.recordType,'purchase');
+    assert.equal(market.scanPrice(r).amount,14.75);
+  }
+  const [listing]=f.parseEbayClipboard(title+'\nC $12.50\nBuy It Now\n+C $2.25 shipping');
+  assert.equal(listing.recordType,'listing'); assert.equal(market.scanPrice(listing).amount,14.75);
+  assert.equal(f.detectMode(title+'\nC $12.50\nBuy It Now'),'ebay');
+  const [receipt]=f.parseEbayClipboard(title+' Opens in a new window or tab\nOrder number: 00-00000-00001\nItem price: US $12.50\nQuantity: 1');
+  assert.equal(receipt.recordType,'purchase'); assert.equal(receipt.orderNum,'00-00000-00001');
+  assert.equal(receipt.price,'12.5');
+});

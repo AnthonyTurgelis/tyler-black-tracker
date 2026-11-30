@@ -4488,7 +4488,7 @@ function COMCScannerPanel(props) {
   }
   function parsedPriceKind(p) {
     if (p.recordType === "purchase") return "purchase";
-    return p._130pt && !p._130pt.forSale ? "sold" : p.listingType === "auction" ? "current_bid" : "asking";
+    return p.recordType === "sold" || p.kind === "sold" || p._130pt && !p._130pt.forSale ? "sold" : p.kind === "current_bid" || p.listingType === "auction" ? "current_bid" : "asking";
   }
   function parsedMoney(p, value) { return window.TrackerMarket.formatMoney(value === undefined ? p.price : value, parsedCurrency(p)); }
   function scanPriceTotals(items) {
@@ -4501,7 +4501,7 @@ function COMCScannerPanel(props) {
   // in the copy inventory, never in this public market-history key.
   function recordPrice(cardId, price, source, title, batchPH, evidence) {
     var p = evidence || {};
-    if (!pricingEnabled || !cardId || !price || p.recordType === "purchase") return;
+    if (!pricingEnabled || !cardId || !price || p.recordType === "purchase" || p.kind === "purchase" || (p.priceBasis && p.priceBasis !== "item") || p.needsSourceReview) return;
     var card = CARD_BY_ID[cardId];
     var pk = card ? priceKey(card) : String(cardId);
     if (source === "eBay" || source === "Whatnot") {
@@ -5190,6 +5190,18 @@ function COMCScannerPanel(props) {
         if (jl.indexOf("Opens in a new window or tab") !== -1) break;
         if (/^Related:|^Results Pagination|^Recently viewed|^Feedback$|^About eBay|^Tell us what/.test(jl)) break;
         if (!condition && /^(Pre-Owned|New \(Other\)|New|Brand New|Not Specified)/.test(jl)) { condition = jl; continue; }
+        // Marketplace clipboard prices can include labels rather than a bare amount.
+        var priceLabel = jl.match(/^(current bid|current price|item price|price|buy it now)\s*:?\s*(?=[$£€¥]|[A-Z]{1,3}\s*[$£€¥]|(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)\s*\d)/i);
+        if (priceLabel) {
+          var labeledMoney = window.ScanCurrency.parseMoney(jl.slice(priceLabel[0].length));
+          if (labeledMoney && !labeledMoney.conflict && labeledMoney.amount != null) {
+            if (!price) { price = String(labeledMoney.amount); rawPrice = labeledMoney.rawPrice; }
+            else if (!binPrice) binPrice = String(labeledMoney.amount);
+            if (/^current bid$/i.test(priceLabel[1])) listingType = "auction";
+            else if (/^buy it now$/i.test(priceLabel[1]) && !listingType) listingType = "bin";
+            continue;
+          }
+        }
         var moneyLine = (/[$£€¥]|\b(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)\b/i.test(jl) || /^\d+[.,]\d{2}$/.test(jl)) && /^(?:US|CA|C|CAN|AU|A|NZ|HK|SG|USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)?\s*[$£€¥]?[\d,.]+(?:\s*(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD))?(?:\s*\(.*\))?$/i.test(jl) ? window.ScanCurrency.parseMoney(jl) : null;
         if (moneyLine && !moneyLine.conflict && moneyLine.amount != null) {
           if (!price) { price = String(moneyLine.amount); rawPrice = jl; }
@@ -5240,6 +5252,29 @@ function COMCScannerPanel(props) {
       listings.push(parsed);
     }
     return listings;
+  }
+
+  function parseEbayClipboard(text) {
+    // A missing eBay accessibility label does not make a listing a receipt.
+    // Actual receipts use the shared parser, even when they contain that label.
+    var receipt = /(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(text) ||
+      /^[^\n|]+\|[^\n|]+\|[^\n|]+/m.test(text);
+    if (!receipt && /Opens in a new window or tab/i.test(text)) {
+      var legacy = parseEbaySearchResults(text);
+      if (legacy.length) return legacy;
+    }
+    return genericListings(text, "eBay").filter(function(p) {
+      return acceptsSubject(p.rawSet || "");
+    }).map(function(p) {
+      if (multiSubject) return p;
+      var identity = parseEbayTitle(p.rawSet);
+      return Object.assign({}, p, {
+        year: identity.year || p.year, product: identity.product || p.product,
+        cardNo: identity.cardNo || p.cardNo, cardNoClean: identity.cardNoClean || p.cardNoClean,
+        serial: identity.serial || p.serial, printRun: identity.printRun || p.printRun,
+        graded: identity.graded || p.graded, isAuto: identity.isAuto || p.isAuto
+      });
+    });
   }
 
   function parseEbayLine(line) {
@@ -6583,7 +6618,7 @@ function COMCScannerPanel(props) {
     // 130point: "Sold Via:" or For Sale section markers
     if ((text.indexOf("Sold Via:") !== -1 && text.indexOf("Sale Price:") !== -1) || (text.indexOf("Current Price:") !== -1 && text.indexOf("BIN Sale") !== -1 && text.indexOf("End Date:") !== -1)) return "130pt";
     // eBay search results page
-    if (text.indexOf("Opens in a new window or tab") !== -1) return "ebay";
+    if (/Opens in a new window or tab|\bebay\.[a-z.]+\/|^\s*(?:Buy It Now|or Best Offer|Current bid\s*:)/im.test(text)) return "ebay";
     // eBay purchase history (title|price|date format)
     if (/^[^\n|]+\|[^\n|]+\|[^\n|]+/m.test(text) && /\d+\.\d{2}/.test(text)) return "ebay";
     // SportLots: lines starting with #cardno followed by player name
@@ -6675,6 +6710,38 @@ function COMCScannerPanel(props) {
   }
 
   function handleParse() {
+    setImportMessage("");
+    if (mode !== "manual" && !rawInput.trim()) { setShowInput(true); setImportMessage("Paste a marketplace page or receipt first."); return; }
+    try { runScanner(); }
+    catch (error) { setShowInput(true); setImportMessage("Scan failed: " + (error && error.message || String(error)) + ". Your inventory was not changed."); }
+  }
+
+  function saveScanHistory(history) {
+    try { savePriceHistory(history); }
+    catch (error) { setImportMessage("Listings scanned; price history could not be saved: " + (error && error.message || String(error))); }
+  }
+
+  function finishScan(rows) {
+    setParsed(rows);
+    setApplied({});
+    setScanTags({auto:false,sn:false,graded:false});
+    setScanCardNo("");
+    if (!rows.length) {
+      setShowInput(true);
+      setImportMessage("No card listings found. Check the source and include the title and price.");
+      return;
+    }
+    // Keep the preferred Need view when it has results; otherwise expose the
+    // rows instead of showing an apparently empty scanner.
+    if (shopFilter === "need" && !rows.some(function(r) {
+      if (!r.match || r.match.score < 90) return false;
+      var state = collectionCardState(r.match.card.id,statuses,cardDetails,props.copySummaries);
+      return !state.owned && !state.inTransit;
+    })) setShopFilter("all");
+    setShowInput(false);
+  }
+
+  function runScanner() {
     // Auto-mode: detect source from pasted content and switch
     var effectiveMode = mode;
     if (mode === "auto" && rawInput.trim()) {
@@ -6717,53 +6784,17 @@ function COMCScannerPanel(props) {
       var ptResults2 = ptItems2.map(function(p) { var match = matchToCards(p); return { parsed: p, match: match, raw: p.rawSet }; });
       var ptBatch2 = loadPriceHistory();
       for (var pt2i = 0; pt2i < ptResults2.length; pt2i++) { var pt2 = ptResults2[pt2i]; if (pt2.match && pt2.match.score >= 90 && pt2.parsed.price && !pt2.parsed._130pt.forSale) recordPrice(pt2.match.card.id, pt2.parsed.price, "130point", pt2.parsed.rawSet || "", ptBatch2, pt2.parsed); }
-      if (pricingEnabled) savePriceHistory(ptBatch2);
+      if (pricingEnabled) saveScanHistory(ptBatch2);
       ptResults2.sort(function(a, b) { var dA = (a.parsed._130pt && a.parsed._130pt.date) || ""; var dB = (b.parsed._130pt && b.parsed._130pt.date) || ""; return dB.localeCompare(dA); });
-      setParsed(ptResults2);
+      finishScan(ptResults2);
       try { localStorage.setItem(tbk("last-130pt-paste-v1"), rawInput); } catch(e) {}
       setShowInput(false);
       return;
     }
-    // Auto-detect: if user pasted eBay data into wrong tab, auto-switch to eBay mode
-    if (effectiveMode !== "ebay" && rawInput.indexOf("Opens in a new window or tab") !== -1) {
+    // Route all eBay clipboard formats through the same receipt-aware parser.
+    if (effectiveMode !== "ebay" && effectiveMode !== "manual" && detectMode(rawInput) === "ebay") {
+      effectiveMode = "ebay";
       setMode("ebay");
-      // Re-trigger parse in eBay mode after state update
-      setTimeout(function() {
-        // Will be called again with mode="ebay"
-      }, 50);
-      // For now, process as eBay directly
-      var isSearchPage = true;
-      var ebayListings = parseEbaySearchResults(rawInput);
-      var seenTitles = {};
-      var dedupedListings = [];
-      for (var di = 0; di < ebayListings.length; di++) {
-        var dk = (ebayListings[di].rawSet || "").trim() + "|" + parsedCurrency(ebayListings[di]);
-        if (!dk) { dedupedListings.push(ebayListings[di]); continue; }
-        if (seenTitles[dk] !== undefined) {
-          var existTotal = parseFloat(dedupedListings[seenTitles[dk]].totalPrice) || 999999;
-          var newTotal = parseFloat(ebayListings[di].totalPrice) || 999999;
-          if (newTotal < existTotal) dedupedListings[seenTitles[dk]] = ebayListings[di];
-        } else {
-          seenTitles[dk] = dedupedListings.length;
-          dedupedListings.push(ebayListings[di]);
-        }
-      }
-      var results2 = dedupedListings.map(function(p) {
-        var match = matchToCards(p);
-        return { parsed: p, match: match, raw: p.rawSet };
-      });
-      // Record prices
-      var batchPH2 = loadPriceHistory();
-      for (var pri2 = 0; pri2 < results2.length; pri2++) {
-        var prItem2 = results2[pri2];
-        if (prItem2.match && prItem2.match.score >= 90 && prItem2.parsed.price) {
-          recordPrice(prItem2.match.card.id, prItem2.parsed.price, "eBay", prItem2.parsed.rawSet || "", batchPH2, prItem2.parsed);
-        }
-      }
-      if (pricingEnabled) savePriceHistory(batchPH2);
-      setParsed(results2);
-      setShowInput(false);
-      return;
     }
     if (effectiveMode === "shop") {
       var shopItems = parseCOMCShopText(rawInput);
@@ -6779,7 +6810,7 @@ function COMCScannerPanel(props) {
           recordPrice(prItem.match.card.id, prItem.parsed.price, "COMC", prItem.parsed.rawSet || prItem.raw || "", batchPH, prItem.parsed);
         }
       }
-      if (pricingEnabled) savePriceHistory(batchPH);
+      if (pricingEnabled) saveScanHistory(batchPH);
       // Dedup: same card listed in multiple conditions (NM, EX, PSA 10, etc.)
       // Keep only the lowest price listing per matched card ID
       var seen = {};
@@ -6803,7 +6834,7 @@ function COMCScannerPanel(props) {
           }
         }
       }
-      setParsed(deduped);
+      finishScan(deduped);
       // Save last COMC paste for quick reload
       try { localStorage.setItem(tbk("last-comc-paste-v1"), rawInput); } catch(e) {}
     } else if (effectiveMode === "csv") {
@@ -6813,53 +6844,35 @@ function COMCScannerPanel(props) {
         var match = matchToCards(p);
         return { parsed: p, match: match, raw: row };
       });
-      setParsed(results);
+      finishScan(results);
     } else if (effectiveMode === "ebay") {
-      var isSearchPage = rawInput.indexOf("Opens in a new window or tab") !== -1;
-      var results2;
-      if (isSearchPage) {
-        var ebayListings = parseEbaySearchResults(rawInput);
-        // Deduplicate by title - same card appears in main results, watchlist, recently viewed
-        var seenTitles = {};
-        var dedupedListings = [];
-        for (var di = 0; di < ebayListings.length; di++) {
-          var dk = (ebayListings[di].rawSet || "").trim() + "|" + parsedCurrency(ebayListings[di]);
-          if (!dk) { dedupedListings.push(ebayListings[di]); continue; }
-          if (seenTitles[dk] !== undefined) {
-            // Keep the one with lower total price
-            var existTotal = parseFloat(dedupedListings[seenTitles[dk]].totalPrice) || 999999;
-            var newTotal = parseFloat(ebayListings[di].totalPrice) || 999999;
-            if (newTotal < existTotal) dedupedListings[seenTitles[dk]] = ebayListings[di];
-          } else {
-            seenTitles[dk] = dedupedListings.length;
-            dedupedListings.push(ebayListings[di]);
-          }
+      var ebayListings = parseEbayClipboard(rawInput);
+      var seenTitles = new Map(), dedupedListings = [];
+      ebayListings.forEach(function(p) {
+        // Never collapse distinct purchase receipts, auctions, or serial copies.
+        if (p.recordType === "purchase" || p.kind === "purchase" || p.listingType === "auction" || p.kind === "current_bid" || p.serial) {
+          dedupedListings.push(p); return;
         }
-        results2 = dedupedListings.map(function(p) {
-          var match = matchToCards(p);
-          return { parsed: p, match: match, raw: p.rawSet };
-        });
-      } else {
-        var elines = rawInput.trim().split("\n").filter(function(l){ return l.trim(); });
-        results2 = elines.map(function(line) {
-          var p = parseEbayLine(line);
-          var match = matchToCards(p);
-          return { parsed: p, match: match, raw: line };
-        });
-      }
-      // Only public search results enter public market history and paste caches.
-      if (isSearchPage) {
+        var dk = (p.rawSet || "").trim() + "|" + parsedCurrency(p) + "|" + parsedPriceKind(p) + "|" + (p.itemId || p.sourceItemId || "");
+        if (!seenTitles.has(dk)) { seenTitles.set(dk,dedupedListings.length); dedupedListings.push(p); return; }
+        var index = seenTitles.get(dk), old = dedupedListings[index];
+        var quote = window.TrackerMarket.scanPrice(p,parsedCurrency(p)), existing = window.TrackerMarket.scanPrice(old,parsedCurrency(old));
+        if (quote.amount != null && (existing.amount == null || (quote.includesShipping === existing.includesShipping && quote.amount < existing.amount))) dedupedListings[index] = p;
+      });
+      var results2 = dedupedListings.map(function(p) {
+        return { parsed:p, match:matchToCards(p), raw:p.rawSet };
+      });
+      // Never cache private receipt text or record a purchase in market history.
+      var publicOnly = results2.length > 0 && results2.every(function(r){return r.parsed.recordType !== "purchase" && r.parsed.kind !== "purchase";});
+      if (pricingEnabled && publicOnly) {
         var ebayBatchPH = loadPriceHistory();
-        for (var eri = 0; eri < results2.length; eri++) {
-          var erItem = results2[eri];
-          if (erItem.match && erItem.match.score >= 90 && erItem.parsed.price) {
-            recordPrice(erItem.match.card.id, erItem.parsed.price, "eBay", erItem.parsed.rawSet || erItem.raw || "", ebayBatchPH, erItem.parsed);
-          }
-        }
-        if (pricingEnabled) savePriceHistory(ebayBatchPH);
+        results2.forEach(function(r) {
+          if (r.match && r.match.score >= 90 && r.parsed.price) recordPrice(r.match.card.id,r.parsed.price,"eBay",r.parsed.rawSet,ebayBatchPH,r.parsed);
+        });
+        saveScanHistory(ebayBatchPH);
       }
-      setParsed(results2);
-      try { if (isSearchPage) localStorage.setItem(tbk("last-ebay-paste-v1"), rawInput); else localStorage.removeItem(tbk("last-ebay-paste-v1")); } catch(e) {}
+      finishScan(results2);
+      try { if (publicOnly) localStorage.setItem(tbk("last-ebay-paste-v1"),rawInput); else localStorage.removeItem(tbk("last-ebay-paste-v1")); } catch(e) {}
     } else if (effectiveMode === "sportlots") {
       var slItems = parseSportLotsText(rawInput);
       var slResults = slItems.map(function(p) {
@@ -6874,7 +6887,7 @@ function COMCScannerPanel(props) {
           recordPrice(slItem.match.card.id, slItem.parsed.price, "SportLots", slItem.parsed.rawSet || slItem.raw || "", slBatchPH, slItem.parsed);
         }
       }
-      if (pricingEnabled) savePriceHistory(slBatchPH);
+      if (pricingEnabled) saveScanHistory(slBatchPH);
       // Dedup: same card matched from multiple conditions - keep lowest price
       var slSeen = {};
       var slDeduped = [];
@@ -6891,7 +6904,7 @@ function COMCScannerPanel(props) {
           if (sNewPrice < sExistPrice) slDeduped[slSeen[sMatchId]] = sItem;
         }
       }
-      setParsed(slDeduped);
+      finishScan(slDeduped);
       // Save last SportLots paste for quick reload
       try { localStorage.setItem(tbk("last-sportlots-paste-v1"), rawInput); } catch(e) {}
     } else if (effectiveMode === "whatnot") {
@@ -6908,7 +6921,7 @@ function COMCScannerPanel(props) {
           recordPrice(wnItem.match.card.id, wnItem.parsed.price, "Whatnot", wnItem.parsed.rawSet || wnItem.raw || "", wnBatchPH, wnItem.parsed);
         }
       }
-      if (pricingEnabled) savePriceHistory(wnBatchPH);
+      if (pricingEnabled) saveScanHistory(wnBatchPH);
       // Dedup: same card matched from multiple listings - keep lowest price
       var wnSeen = {};
       var wnDeduped = [];
@@ -6925,7 +6938,7 @@ function COMCScannerPanel(props) {
           if (wNewPrice < wExistPrice) wnDeduped[wnSeen[wMatchId]] = wItem;
         }
       }
-      setParsed(wnDeduped);
+      finishScan(wnDeduped);
       // Save last Whatnot paste for quick reload
       try { localStorage.setItem(tbk("last-whatnot-paste-v1"), rawInput); } catch(e) {}
     } else if (effectiveMode === "130pt") {
@@ -6943,14 +6956,14 @@ function COMCScannerPanel(props) {
           recordPrice(ptItem.match.card.id, ptItem.parsed.price, "130point", ptItem.parsed.rawSet || ptItem.raw || "", ptBatchPH, ptItem.parsed);
         }
       }
-      if (pricingEnabled) savePriceHistory(ptBatchPH);
+      if (pricingEnabled) saveScanHistory(ptBatchPH);
       // Sort by date descending
       ptResults.sort(function(a, b) {
         var dA = (a.parsed._130pt && a.parsed._130pt.date) || "";
         var dB = (b.parsed._130pt && b.parsed._130pt.date) || "";
         return dB.localeCompare(dA);
       });
-      setParsed(ptResults);
+      finishScan(ptResults);
       try { localStorage.setItem(tbk("last-130pt-paste-v1"), rawInput); } catch(e) {}
       setShowInput(false);
     } else {
