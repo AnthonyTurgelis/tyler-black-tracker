@@ -10,14 +10,20 @@
     147: {copies:"10", sourceUrl:"https://www.ebay.ca/itm/900009584427", evidenceNotes:"Actual pink Wave autograph front and FS-TB1 reverse show 6/10. Corrects the previous /1 catalogue run; preserves all collection records."},
     154: {copies:"25", sourceUrl:"https://www.comc.com/item/224506454", evidenceNotes:"COMC Future Stars Purple Rainbow autograph front/back scan identifies FS-TB1 and 8/25. Numerator is copy-specific."},
     211: {copies:"20", sourceUrl:"https://www.comc.com/item/336212221", evidenceNotes:"Actual State Pride Blue Wave autograph front/back scan identifies SP-TB1 and 18/20. The numerator belongs only to this photographed copy."},
+    1438: {"copies":"25","evidenceNotes":"The photographed Break Out Autographs Red Foil card is numbered out of 25."},
+    1440: {"copies":"25","evidenceNotes":"Two separately photographed Top Shelf Signatures Blue Foil cards are numbered out of 25."},
+    1472: {"product":"2024 Leaf Trinity","cardNumber":"187","cardSet":"Printing Plates Magenta (linked record)","evidenceNotes":"The Magenta 1/1 is the same plate as the checklist entry for #187."},
+    1474: {"product":"2023 Donruss","cardNumber":"136","cardSet":"Printing Plates Cyan (linked record)","evidenceNotes":"The cyan plate scan matches the checklist entry for #136."},
+    1476: {"product":"2023 Leaf Metal","cardNumber":"Unknown","cardSet":"Top 100 unsigned (finish unresolved)","copies":"","isAuto":"No","signature":"unsigned","issueType":"unverified","verification":"unverified","evidenceNotes":"Unresolved pre-production proof record. Four different Top 100 unsigned 1/1 fronts are already catalogued. Keep this in review until the finish is identified."},
+    1477: {"product":"2021 Leaf Flash","cardNumber":"Unknown","cardSet":"Unsigned proof (gold-coloured foil)","copies":"","isAuto":"No","issueType":"manufacturer_proof","signature":"unsigned","verification":"unverified","evidenceNotes":"The unsigned front shows the Leaf Flash design and gold-coloured foil. The official finish, printed number and 1/1 designation are unverified."},
     1439: {copies:"49", sourceUrl:"https://www.ebay.com/itm/147191131045", evidenceNotes:"Actual Top Shelf Signatures front shows 08/49; reverse identifies TSS-TB. TCDB's 2025 Topps Tier One Top Shelf Signatures base checklist independently lists Tyler Black as SN49. The numerator belongs only to the reference copy, and Gold Foil is not added as a separate parallel."},
     1443: {copies:"10", sourceUrl:"https://www.ebay.ca/itm/920045637928", evidenceNotes:"The reference sale listing shows a Tyler Black Top Shelf Signatures Holo Silver Foil autograph numbered 05/10. The numerator belongs to the photographed copy."},
     1478: {issueType:"pre_production_proof", verification:"observed", signature:"signed", proofColor:"Green", proofFinish:"Crystal", serialMark:"1/1 (manufacturer label)", evidenceNotes:"The manufacturer label in the purchase scan explicitly identifies an autographed Crystal Green pre-production proof, 1/1. This remains separate from the regular State Pride autograph parallel."},
     2008: {sourceUrl:"https://www.ebay.com/itm/880027323406", evidenceNotes:"Checklist-listed 2026 Topps Update US138 Diamante Foil is also supported by an observed front/back listing scan. No serial run is visible; no ownership or price is inferred from this reference."}
   };
-  // Two saved inventory records describe the same USC124 Cyan printing plate.
+  // Link duplicate plate records to their original checklist entries.
   // Keep both source IDs and their histories accessible in the All scope.
-  var checklistAliases = {1473: 1152};
+  var checklistAliases = {1472: 776, 1473: 1152, 1474: 536};
   Object.keys(checklistAliases).forEach(function(alias) {
     var primary = checklistAliases[alias];
     corrections[alias] = Object.assign({}, corrections[alias], {checklistAliasOf: primary});
