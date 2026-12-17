@@ -5185,7 +5185,10 @@ function COMCScannerPanel(props) {
     // Strip "Serial #NN" first so it doesn't confuse card number patterns
     // #74 /50 is a card and a run. 09/49 is a serial. The numeric
     // suffix in BDC-200/99 also belongs to the card number.
-    var numbering=title.replace(/(\b[a-z][a-z0-9]*-\d+|#\d+\s+)(?=\s*\/\s*\d)/ig,"$1 #");
+    var hasPrintedNumber=/#(?:[a-z][a-z0-9-]+|\d+\b(?!\s*\/))|\b(?:US(?:CS?)?-?\d{2,4}|BDC?-?200|SG-TBK|PA-TBK|CDA-TB)\b/i.test(title);
+    var numbering=title.replace(/(\b[a-z][a-z0-9]*-\d+|#\d+\s+)(?=\s*\/\s*\d)/ig,function(value){
+      return value.startsWith("#") && hasPrintedNumber ? value : value+" #";
+    });
     var titleForCN = numbering.replace(/#?\b(?:\d+|one)\s*(?:\/|of)\s*(?:\d+|one)\b/ig," ").replace(/Serial\s*#?\d+/ig, "SERIAL_STRIPPED");
     // Pattern 1: #USC174, #BD-200, #BDC-200, #US150, #PDP33, #II-25 (letter+digit combos)
     var cnm = titleForCN.match(/#([A-Za-z][A-Za-z0-9]*-?[A-Za-z0-9]*\d+[A-Za-z]*(?:-[A-Za-z0-9]+)?)/i);
@@ -6351,7 +6354,10 @@ function COMCScannerPanel(props) {
     if(debut && p.year==="2024" && /^(?:us144|usc174|uscs144)$/.test(printed))return review("Debut conflicts with the card number");
     if (p.serial && p.printRun && (+p.serial<1 || +p.serial>+p.printRun)) return review("Check serial number");
     var plate=window.CollectionScanner.plateMatch(p,cards,HIDDEN_DUPES);
-    if(plate!==undefined)return plate;
+    if(plate!==undefined) {
+      if(plate && !window.CardCatalog.isChecklistCard(plate.card))return review("Verify the plate catalogue entry");
+      return plate;
+    }
     function words(value) {
       return String(value || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\(not_on_tcdb\)/g,"")
         .replace(/\b(holo|rainbow|diamante|crackle|silver|gold|blue|red|green|orange|yellow|purple|pink|aqua|black)[ -]?foil(s)?\b/g,"$1 foil")
@@ -6452,6 +6458,7 @@ function COMCScannerPanel(props) {
       var inferred=words(plausible[0].card.cardSet);
       if(!["auto","variation","swatch"].some(function(w){return contains(inferred,w)&&!contains(raw,w);}))selected=plausible[0];
     }
+    if(selected && !isProof && !window.CardCatalog.isChecklistCard(selected.card))return review("Verify the catalogue entry");
     if(selected && (run==="1" || String(selected.card.copies)==="1" || isProof)) {
       if(selected.full && selected.specificity>0 && (cardNo || new Set(allForSet.map(function(r){return number(r.card.cardNumber);})).size===1) &&
         (isProof || explicitOne || run==="1" && /\b(?:black|platinum|magenta|red|gold|white|yellow|blue|purple|green|orange|aqua|rose|holo|foil|rainbow|sapphire|bronz[e]?|vinyl|fractor|superfractor|foilfractor|first card|earth|fire|galaxy|water|sky|ivory|mlb|inception|ruby|wood|holiday|logo)\b/.test(raw)))
@@ -6495,6 +6502,10 @@ function COMCScannerPanel(props) {
       if (window.CollectionScanner.plateInfo(plateText).plate) {
         var plateInput=Object.assign({},p,{rawSet:[p.year,p.product,plateText].join(" ")});
         var plateResult=window.CollectionScanner.plateMatch(plateInput,cards,HIDDEN_DUPES);
+        if(plateResult && !window.CardCatalog.isChecklistCard(plateResult.card)) {
+          p.matchReview="Verify the plate catalogue entry";
+          return null;
+        }
         if(!plateResult)p.matchReview=plateInput.matchReview;
         return plateResult || null;
       }

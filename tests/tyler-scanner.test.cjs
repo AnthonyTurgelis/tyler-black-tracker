@@ -108,3 +108,12 @@ assert.equal(scan(holo+" Opens in a new window or tab\nC $0.75\nFree shipping")[
 assert.equal(scan([listing(holo),listing(holo)].join("\n")).length,2);
 const withId=listing(holo)+"\nhttps://www.ebay.ca/itm/123456789012";
 assert.equal(scan(withId+"\n"+withId).length,1);
+const spaced=ctx.parseEbayTitle("2026 Topps Update Tyler Black BLACK #27 /75 #US138 Milwaukee Brewers!");
+assert.equal(spaced.serial,"27");assert.equal(spaced.printRun,"75");assert.equal(spaced.cardNo,"US138");
+for(const cardSet of ["Base","Cyan Printing Plate"]){
+ const candidate={id:90591,product:"2024 Topps Update",cardNumber:"US902",cardSet,copies:cardSet==="Base"?"":"1",isCustom:true,verification:"unverified"};
+ const title="2024 Topps Update Tyler Black #US902 "+cardSet+(candidate.copies?" 1/1":"");
+ const p=ctx.parseEbayTitle(title);
+ assert.equal(ctx.matchTylerEbay(p,[candidate]),null);
+ assert.match(p.matchReview,/catalogue/);
+}
