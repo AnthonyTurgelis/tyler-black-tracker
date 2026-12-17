@@ -4648,6 +4648,8 @@ function COMCScannerPanel(props) {
     var y = (p.year || "").trim();
     var prod = norm(p.product || "");
     var num = norm(p.cardNoClean || p.cardNo || "");
+    var edition = p.source === "COMC" && /\.(\d+)$/.exec(p.cardNo || "");
+    if (edition && edition[1] !== "1") num += "." + edition[1];
     var v = norm(p.variant || "base");
     return y + "|" + prod + "|" + num + "|" + v;
   }
@@ -4658,7 +4660,10 @@ function COMCScannerPanel(props) {
     if ((p.source === "eBay" || p.source === "Whatnot" || p.source === "130point") && p.rawSet) {
       return "ebay|" + p.rawSet.trim() + "|" + (p.totalPrice || p.price || "") + "|" + (p.shipping || "");
     }
-    return comcKey(p);
+    var key = comcKey(p);
+    if (p.source === "COMC" && key.indexOf("2021|leaf flash|fftb1|") === 0)
+      return key + "|" + (p.printRun || "unnumbered");
+    return key;
   }
 
   function openAddForm(origIdx) {
@@ -5024,6 +5029,79 @@ function COMCScannerPanel(props) {
 
   function norm(s) {
     return (s || "").toLowerCase().replace(/[^a-z0-9 ]/g, "").replace(/ +/g, " ").trim();
+  }
+
+  // COMC set names are structured. Require one complete identity and never
+  // infer a finish by substring, catalogue order or similarity score.
+  function matchTylerComc(p, allCards) {
+    function review(reason) { p.matchReview = reason; return null; }
+    function productKey(label) {
+      var name = label.toLowerCase().trim().replace(/^\d{4}\s+/, "");
+      return norm(PRODUCT_MAP[name] || name).replace(/^topps heritage minor league edition$/, "topps heritage minor league");
+    }
+    function finishKey(label) {
+      return normVariant(label).replace(/\bminidiamond\b/g, "mini diamond").replace(/\band\b/g, " ")
+        .replace(/\b(refractor|prizm|variation|autograph|signature|xfractor|jersey|crystal)s\b/g, "$1")
+        .split(/\s+/).filter(Boolean).sort().join(" ");
+    }
+    delete p.matchReview;
+    var edition = /\.(\d+)$/.exec(p.cardNo || "");
+    var number = norm((p.cardNo || "").replace(/\.\d+$/, ""));
+    var product = productKey(p.product || "");
+    var scope = [p.year, product, number].join("|");
+    var run = String(p.printRun || "").trim().replace(/^\/|,/g, "");
+    var finish = normVariant(p.variant);
+    if (run && (!/^\d+$/.test(run) || +run<1)) return review("Check the print run");
+    if (!product || !number) return review("Missing set or card number");
+    if (edition && edition[1] !== "1") {
+      if (scope === "2024|topps heritage|578" && finish === "base" && /^[23]$/.test(edition[1])) {
+        finish = edition[1] === "2" ? "color swap variations" : "image variations";
+      } else if (scope === "2024|topps transcendent|62" && edition[1] === "2") {
+        finish = "image variation" + (finish === "base" ? "" : " " + finish);
+      } else if (scope === "2023|panini prizm|sigtb" && edition[1] === "2" && /^signatures\b/.test(finish)) {
+        // COMC uses SIG-TB.2 for Tyler Black's Prizm signatures.
+      } else if (!(/^2024\|topps update\|us(144|150)$/.test(scope) && edition[1] === "2" && /^golden mirror( sp)?$/.test(finish))) {
+        return review("Check COMC variation " + p.cardNo);
+      }
+    }
+    if (/^2024\|topps update\|us(144|150)$/.test(scope) && finish === "golden mirror") finish = "golden mirror sp";
+    if (scope === "2021|pro set metal|patb1") finish = finish.replace(/^1989 pro set autographs (?!preproduction)/, "1989 pro set base autographs ");
+    if (scope === "2024|donruss|120" && finish === "optic purple prizm signatures") finish = "rated prospects " + finish;
+    // Unqualified COMC insert names confirmed by purchase records. These
+    // defaults apply only to an unnumbered copy of the exact set and number.
+    var defaults = {
+      "2021|leaf flash|fftb1|flash forward autographs": "silver",
+      "2021|leaf valiant|fptb1|fearless phenoms autographs": "green",
+      "2021|leaf trinity|catb1|clear autographs": "bronze"
+    };
+    var color = defaults[scope + "|" + finish];
+    if (color) {
+      if (/\b(red|green|pink|silver|bronze|navy|platinum|blue|orange|yellow|purple|proof|plate)\b/i.test(p.description || "")) return review("Check the finish on the player line");
+      if (run) return review("Numbered copy needs a named parallel");
+      finish += " " + color;
+    }
+    if (scope === "2021|leaf flash|fftb1" && run &&
+        (finish === "flash forward autographs silver" || finish === "flash forward autographs red" && +run > 5))
+      return review("Print run conflicts with the Flash Forward finish");
+    if (product === "leaf metal draft") finish = finish.replace(/^(state pride|future stars) (?!autographs\b|proof|preproduction)/, "$1 autographs ");
+    if (scope === "2026|topps update|us138") finish = finish.replace(/^hta black sandglitter$/, "black sandglitter");
+    if (scope === "2023|elite extra edition|iitbk") finish = finish.replace(/^impact impressions\b(?! signatures)/, "impact impressions signatures");
+    if (scope === "2025|bowman|prvtb") finish = finish.replace(/^paper rookies and veterans retail autographs/, "rookies and veterans autographs");
+    if (scope === "2024|select|81") finish = finish.replace(/^diamond level\s*/, "") || "base";
+    if (scope === "2024|topps heritage|578") finish = finish.replace(/^black white$/, "black and white image").replace(/^chrome silver border$/, "chrome silver refractor");
+    if (scope === "2024|topps inception|agsrtb") finish = finish.replace(/^autographed game socks relics$/, "autographed game sock batting glove relic");
+    if (product === "prospect edition") finish = finish.replace(/\bprizms?\b/, "holo").replace(/^1st off the line fotl /, "fotl ");
+    var wanted = finishKey(finish);
+    var matches = allCards.filter(function(c) {
+      return !c.archived && !c.isTestCard && !c.checklistAliasOf && !HIDDEN_DUPES.has(c.id) &&
+        norm(c.cardNumber) === number && cardYear(c) === p.year && productKey(c.product) === product &&
+        window.CardCatalog.isChecklistCard(c) && finishKey(c.cardSet) === wanted;
+    });
+    if (matches.length !== 1) return review("Check the exact COMC variant");
+    var card = matches[0];
+    if (run && card.copies && +run !== +card.copies) return review("Print run conflicts with the catalogue");
+    if (run && !card.copies && (finish === "base" || run === "1")) return review("Check the numbered parallel");
+    return {card:card, score:100};
   }
 
   function parseCOMCLine(row) {
@@ -5443,7 +5521,7 @@ function COMCScannerPanel(props) {
       if (line.length < 8) continue;
 
       // Check if this line looks like a card listing
-      var yearMatch = line.match(/\b(20[12]\d)\b/);
+      var yearMatch = line.replace(/\/\s*\d+/g, "").match(/\b(20[12]\d)\b/);
       if (!yearMatch) continue;
 
       // Must have some card-related content
@@ -5461,7 +5539,13 @@ function COMCScannerPanel(props) {
 
       // Parse set structure: "YYYY Product - Variant - SubVariant #NUM Player"
       // First strip everything after the card number or player name to get the set portion
-      var setPortions = line;
+      // The player line AFTER the set carries the print run. The next card's
+      // thumbnail text (also a player line) must never supply this card's run.
+      var descIndex = i + 1;
+      while (descIndex < lines.length && !lines[descIndex]) descIndex++;
+      var desc = lines[descIndex] || "";
+      if (!/\btyler\s*black\b/i.test(desc) || /\b20[12]\d\b/.test(desc.replace(/\/\s*\d+/g, ""))) desc = "";
+      var setPortions = line.replace(/(?:^|\s)#?\d*\/\s*[\d,]+\b/g, " ");
       // Remove player name
       setPortions = setPortions.replace(/\btyler\s*black\b/gi, "").trim();
       // Remove card number from inline
@@ -5504,22 +5588,23 @@ function COMCScannerPanel(props) {
           var nextLine = lines[i + look];
           if (!nextLine) continue;
           // Stop before another listing; its amount cannot become this card's price.
-          if (/\b(?:19|20)\d{2}\b/.test(nextLine)) break;
+          if (/\b(?:19|20)\d{2}\b/.test(nextLine.replace(/\/\s*\d+/g, ""))) break;
           var pm = window.ScanCurrency.parseMoney(nextLine);
           if (pm && pm.amount != null && !pm.conflict && (/[$£€¥]|\b(?:USD|CAD|GBP|EUR|AUD)\b/i.test(nextLine) || /^\d+[.,]\d{2}$/.test(nextLine))) { price = String(pm.amount); rawPrice = nextLine; break; }
         }
       }
 
       // Extract print run "/50" etc
-      var snm = line.match(/\/(\d+)(?:\s|$|[^0-9])/);
-      var printRun = snm ? snm[1] : "";
+      var runs = (line + " " + desc).replace(/(\d),(?=\d{3}\b)/g, "$1").match(/\/\s*\d+\b/g) || [];
+      var values = Array.from(new Set(runs.map(function(v){return v.replace(/\D/g, "");})));
+      var printRun = values[0] || "";
 
       results.push({
         year: year, product: product, variant: variant,
         cardNo: cardNo, cardNoClean: cardNo.replace(/\.\d+$/, ""),
-        serial: "", printRun: printRun, price: price, rawPrice: rawPrice, source:"COMC",
+        serial: "", printRun: printRun, conflictingRuns: values.length>1, price: price, rawPrice: rawPrice, source:"COMC",
         date: "", seller: "COMC",
-        rawSet: line, description: "Tyler Black", orderNum: ""
+        rawSet: line, description: desc || "Tyler Black", orderNum: ""
       });
     }
     return results;
@@ -6483,7 +6568,8 @@ function COMCScannerPanel(props) {
       if (pinnedCard && subjectNames((p.rawSet || "") + " " + (p.description || "")).indexOf(window.CollectionScanner.subject(pinnedCard,scanRoster)) >= 0) return {card:pinnedCard,score:100,override:true,subjectVerified:true};
       return window.CollectionScanner.match(p, cards, scanRoster);
     }
-    // Priority 1: Check persistent COMC override
+    if (p.source === "COMC" && p.conflictingRuns) { p.matchReview = "Conflicting print runs"; return null; }
+    // Explicit manual assignments take priority over automatic matching.
     var ck = pinKey(p);
     if (COMC_OVERRIDES[ck]) {
       var overrideId = COMC_OVERRIDES[ck];
@@ -6509,6 +6595,7 @@ function COMCScannerPanel(props) {
         if(!plateResult)p.matchReview=plateInput.matchReview;
         return plateResult || null;
       }
+      if (p.source === "COMC") return matchTylerComc(p, cards);
     }
 
     // Priority 2 (eBay/Whatnot): Full title-scan matching against all DB cards for this year
@@ -6517,7 +6604,7 @@ function COMCScannerPanel(props) {
       if (ebResult) return ebResult;
     }
 
-    // Priority 3: Structured algorithmic matching (COMC primary, eBay fallback)
+    // Structured fallback for other sources and collections.
     var prodLower = p.product.toLowerCase().trim();
     var mappedProd = PRODUCT_MAP[prodLower] || prodLower;
     var prodWords = mappedProd.split(" ").filter(function(w) { return w.length > 2; });
@@ -6906,6 +6993,9 @@ function COMCScannerPanel(props) {
     if (/^#[A-Z0-9][-A-Z0-9.]*\s+/mi.test(text) && (text.toLowerCase().indexOf("sportlots") !== -1 || /^#\S+\s+tyler\s*black/mi.test(text) || text.indexOf("Low Price") !== -1 || text.indexOf("Total Quantity") !== -1)) return "sportlots";
     // Whatnot: "Ships from" + price patterns like "US$X.XX" on standalone lines
     if (text.indexOf("Ships from") !== -1 || (text.indexOf("Card image") !== -1 && /^(?:US)?\$[\d,.]+$/m.test(text))) return "whatnot";
+    // A copied subset often lacks the COMC header. A structured set line
+    // followed by the player is distinct from a free-form eBay listing.
+    if (!multiSubject && /^\s*20[12]\d[ \t]+[^\r\n]+ - [^\r\n]+ #[\w.-]+[ \t]*\r?\n\s*[^\r\n]*\btyler\s+black\b/im.test(text)) return "shop";
     // COMC: has card data lines with years + products
     if (/\b20[12]\d\b/.test(text) && (text.toLowerCase().indexOf("comc") !== -1 || text.toLowerCase().indexOf("nm or better") !== -1 || text.toLowerCase().indexOf("in stock") !== -1 || text.toLowerCase().indexOf("checklist") !== -1)) return "shop";
     if (!multiSubject && /\btyler\s+black\b/i.test(text) && /\b20[12]\d\b/.test(text) && /[$£€¥]|\b(?:USD|CAD)\b/i.test(text))return "ebay";
@@ -7057,10 +7147,60 @@ function COMCScannerPanel(props) {
     finishScan(rows);
   }
 
+  function runComcScan(input, recheck) {
+    var shopItems = parseCOMCShopText(input);
+    var shopResults = shopItems.map(function(p) {
+      var match = matchToCards(p);
+      return { parsed: p, match: match, raw: p.rawSet };
+    });
+    if (recheck) {
+      setRawInput(input);
+      setMode("shop");
+      setImportMessage(shopResults.length ? "Rechecked against current inventory. No changes saved." : "");
+    } else if (shopResults.length) {
+      try { localStorage.setItem(tbk("last-comc-paste-v1"), input); } catch(e) {}
+    }
+    if (pricingEnabled && !recheck && shopResults.length) {
+      var batchPH = loadPriceHistory();
+      for (var pri = 0; pri < shopResults.length; pri++) {
+        var prItem = shopResults[pri];
+        if (prItem.match && prItem.match.score >= 90 && prItem.parsed.price) {
+          recordPrice(prItem.match.card.id, prItem.parsed.price, "COMC", prItem.parsed.rawSet || prItem.raw || "", batchPH, prItem.parsed);
+        }
+      }
+      saveScanHistory(batchPH);
+    }
+    // Dedup: same card listed in multiple conditions (NM, EX, PSA 10, etc.)
+    // Keep only the lowest price listing per matched card ID
+    var seen = {};
+    var deduped = [];
+    for (var di = 0; di < shopResults.length; di++) {
+      var item = shopResults[di];
+      var matchId = item.match && item.match.score >= 90 ? comparableListingKey(item.parsed, item.match.card.id) : null;
+      if (!matchId) {
+        deduped.push(item);
+        continue;
+      }
+      if (seen[matchId] === undefined) {
+        seen[matchId] = deduped.length;
+        deduped.push(item);
+      } else {
+        // Compare prices, keep lower
+        var existingPrice = parseFloat(deduped[seen[matchId]].parsed.price) || 999999;
+        var newPrice = parseFloat(item.parsed.price) || 999999;
+        if (newPrice < existingPrice) {
+          deduped[seen[matchId]] = item;
+        }
+      }
+    }
+    finishScan(deduped);
+  }
+
   function runScanner() {
     // Auto-mode: detect source from pasted content and switch
     var effectiveMode = mode;
-    if (mode === "auto" && rawInput.trim()) {
+    if ((mode === "auto" && rawInput.trim()) ||
+        (mode === "ebay" && !multiSubject && detectMode(rawInput) === "shop" && / - [^\r\n]+ #[\w.-]+/i.test(rawInput))) {
       effectiveMode = detectMode(rawInput);
       if (effectiveMode === "auto") effectiveMode = "shop"; // fallback
       setMode(effectiveMode);
@@ -7113,46 +7253,7 @@ function COMCScannerPanel(props) {
       setMode("ebay");
     }
     if (effectiveMode === "shop") {
-      var shopItems = parseCOMCShopText(rawInput);
-      var shopResults = shopItems.map(function(p) {
-        var match = matchToCards(p);
-        return { parsed: p, match: match, raw: p.rawSet };
-      });
-      // Record prices for matched cards (batched - one localStorage write)
-      var batchPH = loadPriceHistory();
-      for (var pri = 0; pri < shopResults.length; pri++) {
-        var prItem = shopResults[pri];
-        if (prItem.match && prItem.match.score >= 90 && prItem.parsed.price) {
-          recordPrice(prItem.match.card.id, prItem.parsed.price, "COMC", prItem.parsed.rawSet || prItem.raw || "", batchPH, prItem.parsed);
-        }
-      }
-      if (pricingEnabled) saveScanHistory(batchPH);
-      // Dedup: same card listed in multiple conditions (NM, EX, PSA 10, etc.)
-      // Keep only the lowest price listing per matched card ID
-      var seen = {};
-      var deduped = [];
-      for (var di = 0; di < shopResults.length; di++) {
-        var item = shopResults[di];
-        var matchId = item.match && item.match.score >= 90 ? comparableListingKey(item.parsed, item.match.card.id) : null;
-        if (!matchId) {
-          deduped.push(item);
-          continue;
-        }
-        if (seen[matchId] === undefined) {
-          seen[matchId] = deduped.length;
-          deduped.push(item);
-        } else {
-          // Compare prices, keep lower
-          var existingPrice = parseFloat(deduped[seen[matchId]].parsed.price) || 999999;
-          var newPrice = parseFloat(item.parsed.price) || 999999;
-          if (newPrice < existingPrice) {
-            deduped[seen[matchId]] = item;
-          }
-        }
-      }
-      finishScan(deduped);
-      // Save last COMC paste for quick reload
-      try { localStorage.setItem(tbk("last-comc-paste-v1"), rawInput); } catch(e) {}
+      return runComcScan(rawInput, false);
     } else if (effectiveMode === "csv") {
       var rows = parseCSV(rawInput);
       var results = rows.map(function(row) {
@@ -7344,10 +7445,11 @@ function COMCScannerPanel(props) {
   }
   var pt130SoldCount = mode === "130pt" ? parsed.filter(function(r) { return !(r.parsed._130pt && r.parsed._130pt.forSale); }).length : 0;
   var pt130FSCount = mode === "130pt" ? parsed.filter(function(r) { return r.parsed._130pt && r.parsed._130pt.forSale; }).length : 0;
-  // Keep card number buttons aligned with the tag filters.
+  // Keep card numbers aligned with the tag filters.
   shopUnblocked = shopUnblocked.filter(function(r) {
     var p = r.parsed;
-    if (scanTags.auto && !listingHasAutograph(p)) return false;
+    if (scanTags.auto && !listingHasAutograph(p) &&
+        !(r.match && r.match.score>=90 && !r.match.variantMismatch && cardHasAutograph(r.match.card))) return false;
     if (scanTags.sn && !p.serial && !p.printRun && !(r.match && r.match.score >= 90 && r.match.card.copies)) return false;
     if (scanTags.graded && !p.graded) return false;
     return true;
@@ -7361,13 +7463,23 @@ function COMCScannerPanel(props) {
     var cn = rowNumber(r); if(!cn)return;
     scanCardNoCounts[cn] = (scanCardNoCounts[cn] || 0) + 1;
   });
-  var scanCardNoButtons = Object.entries(scanCardNoCounts).sort(function(a, b) { return b[1] - a[1]; }).slice(0, 20);
+  var scanCardNoButtons = Object.entries(scanCardNoCounts).sort(function(a, b) { return b[1] - a[1] || a[0].localeCompare(b[0]); });
 
   // Sort shop results
   function toggleShopSort(col) {
     setShopSort(function(prev) {
       return prev.col === col ? {col:col, dir: prev.dir === "asc" ? "desc" : "asc"} : {col:col, dir:"asc"};
     });
+  }
+  function scanColumns(item) {
+    var p = item.parsed, m = item.match;
+    var c = m && m.score >= 90 && !m.variantMismatch ? m.card : null;
+    return {
+      product: c ? c.product.replace(/^\d{4}\s*/, "") : p.product || "",
+      cardNo: c ? c.cardNumber : p.cardNo || p.cardNoClean || "",
+      variant: c ? c.cardSet || "Base" : p.matchReview ? p.rawSet : p.variant || p.rawSet || "Review",
+      run: p.printRun || (c && c.copies) || ""
+    };
   }
   var shopSorted = shopFiltered.slice().sort(function(a, b) {
     var dir = shopSort.dir === "asc" ? 1 : -1;
@@ -7380,10 +7492,13 @@ function COMCScannerPanel(props) {
       if (av==null || bv==null) return Number(av==null)-Number(bv==null);
     }
     else if (col === "year") { av = a.parsed.year; bv = b.parsed.year; }
-    else if (col === "product") { av = (a.parsed.product || "").toLowerCase(); bv = (b.parsed.product || "").toLowerCase(); }
-    else if (col === "variant") { av = (a.parsed.variant || "").toLowerCase(); bv = (b.parsed.variant || "").toLowerCase(); }
-    else if (col === "cardNo") { av = a.parsed.cardNoClean || ""; bv = b.parsed.cardNoClean || ""; }
-    else if (col === "sn") { av = parseInt(a.parsed.serial || "0") || 0; bv = parseInt(b.parsed.serial || "0") || 0; if (av === bv) { av = parseInt(a.parsed.printRun || "0") || 0; bv = parseInt(b.parsed.printRun || "0") || 0; } }
+    else if (col === "product" || col === "variant" || col === "cardNo") {
+      return dir * String(scanColumns(a)[col]).localeCompare(String(scanColumns(b)[col]), undefined, {numeric:true,sensitivity:"base"});
+    }
+    else if (col === "sn") {
+      av = Number(scanColumns(a).run) || 0; bv = Number(scanColumns(b).run) || 0;
+      if (av === bv) { av = Number(a.parsed.serial) || 0; bv = Number(b.parsed.serial) || 0; }
+    }
     else if (col === "score") { av = a.match ? a.match.score : 0; bv = b.match ? b.match.score : 0; }
     else { av = ""; bv = ""; }
     if (av < bv) return -1 * dir; if (av > bv) return 1 * dir; return 0;
@@ -7401,7 +7516,13 @@ function COMCScannerPanel(props) {
         {/* Header: mode indicator + tabs (only show tabs after first scan) */}
         <div className="flex items-center justify-between mb-1">
           <h3 className="font-bold text-[11px]" style={{color:"#FFC52F"}}>{parsed.length === 0 && mode === "auto" ? "Scanner" : mode === "shop" ? "COMC Scanner" : mode === "ebay" ? "eBay Scanner" : mode === "sportlots" ? "SportLots Scanner" : mode === "whatnot" ? "Whatnot Scanner" : mode === "130pt" ? "130point Scanner" : mode === "tcdb" ? "TCDB Comparison" : mode === "manual" ? "Manual Entry" : "Scanner"}</h3>
-          {(parsed.length > 0 || mode !== "auto") && (
+          {!showInput && parsed.length > 0 && (
+            <div className="flex gap-3 text-[11px]">
+              <button className="text-sky-300" onClick={function(){setShowInput(true);}}>Edit Input</button>
+              <button className="text-gray-400" onClick={function(){setMode("auto"); setRawInput(""); setParsed([]); setApplied({}); setShowInput(true);}}>Clear</button>
+            </div>
+          )}
+          {showInput && (parsed.length > 0 || mode !== "auto") && (
             <div className="flex gap-0.5 flex-wrap">
               <button onClick={function(){setMode("shop"); setRawInput(""); setParsed([]); setApplied({}); setShowInput(true);}} className={"text-[10px] px-1.5 py-0.5 rounded " + (mode === "shop" ? "bg-green-600 text-white" : "bg-gray-700 text-gray-300")}>COMC</button>
               <button onClick={function(){setMode("ebay"); setRawInput(""); setParsed([]); setApplied({}); setShowInput(true);}} className={"text-[10px] px-1.5 py-0.5 rounded " + (mode === "ebay" ? "bg-yellow-600 text-white" : "bg-gray-700 text-gray-300")}>eBay</button>
@@ -7425,15 +7546,8 @@ function COMCScannerPanel(props) {
           <select aria-label="Scan currency" value={scanCurrency} onChange={function(e) { changeScanCurrency(e.target.value); }} className="bg-gray-900 border border-gray-600 rounded px-1 py-0.5">
             {["UNKNOWN", "USD", "CAD", "GBP", "EUR", "AUD"].map(function(code) { return <option key={code} value={code}>{code === "UNKNOWN" ? "Auto" : code}</option>; })}
           </select>
-          {!showInput && <span className="text-gray-500">Choose a currency for unlabeled prices.</span>}
         </label>}
-        {!showInput && parsed.length > 0 ? (
-          <div className="flex items-center gap-2 mt-1">
-            <button onClick={function(){ setShowInput(true); }} className="text-[10px] px-2 py-0.5 bg-gray-700 border border-gray-600 text-gray-300 rounded hover:bg-gray-600">{"\u25BC"} Edit Input</button>
-            <span className="text-xs text-gray-500">{parsed.length} listing{parsed.length !== 1 ? "s" : ""} loaded</span>
-            <button onClick={function(){ setMode("auto"); setRawInput(""); setParsed([]); setApplied({}); setShowInput(true); }} className="text-[10px] px-2 py-0.5 bg-red-900/40 border border-red-700 text-red-400 rounded hover:bg-red-800/40">Clear</button>
-          </div>
-        ) : mode === "manual" ? (
+        {!showInput && parsed.length > 0 ? null : mode === "manual" ? (
           <React.Fragment>
           <div className="grid grid-cols-2 gap-2">
             {multiSubject && <select aria-label="Card subject" value={manualSubject} onChange={function(e){setManualSubject(e.target.value);}} className="bg-gray-900 text-gray-200 text-xs p-1.5 rounded border border-gray-600"><option value="">Player / subject</option>{Array.from(new Set(cards.filter(function(c){return !c.isTestCard;}).map(function(c){return window.CollectionScanner.subject(c,scanRoster);}))).filter(Boolean).sort().map(function(name){return <option key={name} value={name}>{name}</option>;})}</select>}
@@ -7463,7 +7577,16 @@ function COMCScannerPanel(props) {
                 }}>Recheck last eBay scan</button>;
               } catch(e) {return null;}
             })()}
-            {(function(){ var keys = [{k:tbk("last-ebay-paste-v1"),l:"eBay",c:"text-yellow-400"},{k:tbk("last-comc-paste-v1"),l:"COMC",c:"text-green-400"},{k:tbk("last-sportlots-paste-v1"),l:"SL",c:"text-blue-400"},{k:tbk("last-whatnot-paste-v1"),l:"WN",c:"text-violet-400"},{k:tbk("last-130pt-paste-v1"),l:"130pt",c:"text-teal-400"}]; return keys.map(function(item) { try { if (!localStorage.getItem(item.k)) return null; } catch(e) { return null; } if(item.l==="eBay" && window.MODE==="tb" && (mode==="auto" || mode==="ebay") && !rawInput.trim()) return null; return React.createElement("button", { key: item.k, onClick: function(){ try { var saved = localStorage.getItem(item.k); if (saved) { setRawInput(saved); setParsed([]); setApplied({}); } } catch(e) {} }, className: "text-[9px] px-1.5 py-0.5 bg-gray-800 border border-gray-600 rounded hover:bg-gray-700 " + item.c, title: "Reload last " + item.l + " paste" }, item.l); }); })()}
+            {window.MODE==="tb" && (mode==="auto" || mode==="shop") && !rawInput.trim() && (function(){
+              try {
+                var last=localStorage.getItem(tbk("last-comc-paste-v1"));
+                if(!last)return null;
+                return <button className="text-[10px] px-2 py-0.5 rounded border border-cyan-700 text-cyan-200 hover:bg-cyan-900" onClick={()=>{
+                  try {runComcScan(last,true);} catch(error){setImportMessage("Couldn’t recheck this scan. "+error.message);}
+                }}>Recheck last COMC scan</button>;
+              } catch(e) {return null;}
+            })()}
+            {(function(){ var keys = [{k:tbk("last-ebay-paste-v1"),l:"eBay",c:"text-yellow-400"},{k:tbk("last-comc-paste-v1"),l:"COMC",c:"text-green-400"},{k:tbk("last-sportlots-paste-v1"),l:"SL",c:"text-blue-400"},{k:tbk("last-whatnot-paste-v1"),l:"WN",c:"text-violet-400"},{k:tbk("last-130pt-paste-v1"),l:"130pt",c:"text-teal-400"}]; return keys.map(function(item) { try { if (!localStorage.getItem(item.k)) return null; } catch(e) { return null; } if(window.MODE==="tb" && !rawInput.trim() && ((item.l==="eBay" && (mode==="auto" || mode==="ebay")) || (item.l==="COMC" && (mode==="auto" || mode==="shop")))) return null; return React.createElement("button", { key: item.k, onClick: function(){ try { var saved = localStorage.getItem(item.k); if (saved) { setRawInput(saved); setMode(({eBay:"ebay",COMC:"shop",SL:"sportlots",WN:"whatnot","130pt":"130pt"})[item.l] || "auto"); setParsed([]); setApplied({}); } } catch(e) {} }, className: "text-[9px] px-1.5 py-0.5 bg-gray-800 border border-gray-600 rounded hover:bg-gray-700 " + item.c, title: "Reload last " + item.l + " paste" }, item.l); }); })()}
           </div>
           <div className="relative">
             <textarea value={rawInput} onChange={function(e){setRawInput(e.target.value); setParsed([]); setApplied({});}} className={"w-full bg-gray-900 text-gray-200 text-xs font-mono p-2 pr-7 rounded border focus:outline-none " + (mode === "ebay" ? "border-yellow-600 focus:border-yellow-400" : mode === "130pt" ? "border-teal-700 focus:border-teal-400" : mode === "sportlots" ? "border-blue-600 focus:border-blue-400" : mode === "whatnot" ? "border-violet-600 focus:border-violet-400" : mode === "shop" ? "border-green-700 focus:border-green-400" : mode === "tcdb" ? "border-cyan-600 focus:border-cyan-400" : "border-gray-600 focus:border-orange-400")} style={{height: parsed.length > 0 ? "80px" : "120px"}} placeholder={mode === "tcdb" ? "Paste from TCDB collection page:\n\n1. Go to your TCDB collection\n2. Filter by Have, Want, or In-Transit\n3. Ctrl+A to select all, Ctrl+C to copy\n4. Paste here and hit Scan\n\nAuto-detects which list (Have/Want/In-Transit) you copied from." : "Paste from any source \u2014 auto-detected:\n\u2022 eBay search results (Ctrl+A, Ctrl+C)\n\u2022 COMC marketplace listings\n\u2022 130point.com sold/for-sale results\n\u2022 SportLots player page\n\u2022 Whatnot search results\n\u2022 TCDB collection page (Have/Want/In-Transit)\n\nOr use tabs above to force a specific mode."} />
@@ -7615,41 +7738,32 @@ function COMCScannerPanel(props) {
               <button onClick={function(){setPt130Filter("forsale");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (pt130Filter === "forsale" ? "bg-lime-600 text-white" : "bg-gray-700 text-lime-300")}>For Sale ({pt130FSCount})</button>
               <button onClick={function(){setPt130Filter("all");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (pt130Filter === "all" ? "bg-gray-500 text-white" : "bg-gray-700 text-gray-300")}>Both</button>
             </React.Fragment>}
-            {(function(){ var cc = loadCustomCards(); var oc = Object.keys(loadComcOverrides()).length; var total = cc.length + oc; return total > 0 ? (
-              <button onClick={function(){setShowCustomMgr(!showCustomMgr);}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (showCustomMgr ? "bg-purple-600 text-white" : "bg-purple-900 text-purple-300")}>
-                {"Asgn (" + total + ")"}
-              </button>
-            ) : null; })()}
             {shopBoth>0 && <span className="text-[10px] text-gray-400" title="These listings appear in Owned and In Transit and count once in All.">{shopBoth} in both</span>}
             {shopVisible.length<parsed.length && <span className="text-[10px] text-gray-400">{parsed.length-shopVisible.length} hidden</span>}
             {shopFilter==="need" && shownNeed.length>0 && <span className="ml-auto text-[11px] text-yellow-300 tabular-nums">{shownVariants} variant{shownVariants===1?"":"s"} · {shownNeed.length} listing{shownNeed.length===1?"":"s"} · {scanPriceTotals(shownNeed)}</span>}
           </div>
           {/* Tag filters */}
           <div className="flex items-center gap-1.5 px-2">
-            <span className="text-gray-600 text-[10px]">Filter:</span>
             <button onClick={function(){toggleScanTag("auto");}} className={"text-[10px] px-1.5 py-0.5 rounded border font-bold " + (scanTags.auto ? "bg-yellow-700 border-yellow-500 text-yellow-100" : "border-gray-700 text-gray-500 hover:text-yellow-300 hover:border-yellow-700")}>AU</button>
             <button onClick={function(){toggleScanTag("sn");}} className={"text-[10px] px-1.5 py-0.5 rounded border font-bold " + (scanTags.sn ? "bg-purple-700 border-purple-500 text-purple-100" : "border-gray-700 text-gray-500 hover:text-purple-300 hover:border-purple-700")}>SN</button>
             <button onClick={function(){toggleScanTag("graded");}} className={"text-[10px] px-1.5 py-0.5 rounded border font-bold " + (scanTags.graded ? "bg-pink-700 border-pink-500 text-pink-100" : "border-gray-700 text-gray-500 hover:text-pink-300 hover:border-pink-700")}>Graded</button>
             {(scanTags.auto || scanTags.sn || scanTags.graded) && <span className="text-gray-500 text-[10px]">({shopFiltered.length} shown)</span>}
-            {Object.keys(ebayBlocked).length > 0 && (
-              <React.Fragment>
-                <span className="text-gray-700 text-[10px]">|</span>
-                <button onClick={function(){ setShowBlockedMgr(!showBlockedMgr); }} className={"text-[10px] px-1.5 py-0.5 rounded border font-bold " + (showBlockedMgr ? "bg-red-700 border-red-500 text-red-100" : "border-red-900 text-red-500 hover:text-red-300 hover:border-red-700")}>{"\uD83D\uDEAB " + Object.keys(ebayBlocked).length + " blocked"}</button>
-              </React.Fragment>
+            {(scanCardNo || scanCardNoButtons.length > 1) && (
+              <select aria-label="Filter by card number" value={scanCardNo} onChange={function(e){setScanCardNo(e.target.value);}}
+                className="min-w-0 max-w-32 bg-gray-800 rounded text-[10px] text-gray-200 py-0.5">
+                <option value="">All cards</option>
+                {scanCardNoButtons.map(function(entry){return <option key={entry[0]} value={entry[0]}>{entry[0]} ({entry[1]})</option>;})}
+              </select>
             )}
+            <details className="ml-auto relative text-[10px] text-gray-300">
+              <summary className="cursor-pointer">More</summary>
+              <div className="absolute top-full right-0 z-10 bg-gray-800 rounded shadow-lg p-2 grid gap-2 whitespace-nowrap">
+                <button onClick={function(e){e.currentTarget.closest("details").open=false;setShowCustomMgr(!showCustomMgr);}}>Assignments &amp; pins</button>
+                {Object.keys(ebayBlocked).length>0 && <button onClick={function(e){e.currentTarget.closest("details").open=false;setShowBlockedMgr(!showBlockedMgr);}}>Blocked listings</button>}
+                <button onClick={function(e){e.currentTarget.closest("details").open=false;toggleShopSort("score");}}>Sort by match{sortArrow("score")}</button>
+              </div>
+            </details>
           </div>
-          {/* Card number quick filters */}
-          {scanCardNoButtons.length > 1 && (
-            <div className="flex items-center gap-1 px-2 flex-wrap">
-              <span className="text-gray-600 text-[10px]">Card#:</span>
-              {scanCardNo && <button onClick={function(){setScanCardNo("");}} className="text-[9px] px-1 py-0 rounded bg-gray-600 text-white font-bold">✕ All</button>}
-              {scanCardNoButtons.map(function(entry) {
-                var cn = entry[0], cnt = entry[1];
-                var isActive = scanCardNo === cn;
-                return <button key={cn} onClick={function(){setScanCardNo(isActive ? "" : cn);}} className={"text-[9px] px-1.5 py-0.5 rounded border font-bold " + (isActive ? "bg-orange-600 border-orange-400 text-white" : "border-gray-700 text-gray-400 hover:text-orange-300 hover:border-orange-600")}>{cn} <span className="text-[8px] opacity-60">({cnt})</span></button>;
-              })}
-            </div>
-          )}
           {showBlockedMgr && (function(){
             var bl = ebayBlocked;
             var keys = Object.keys(bl);
@@ -7752,19 +7866,20 @@ function COMCScannerPanel(props) {
           )}
 
           {shopSorted.length > 0 && (
-            <div className="overflow-x-auto rounded border border-gray-700 mb-16">
-              <table className="w-full" style={{fontSize:"10px"}}>
+            <div className="scan-frame">
+              <table className="scan-table" aria-label="Scanner results">
                 <thead>
-                  <tr className="bg-gray-800 text-gray-400 border-b border-gray-700">
-                    <th className="px-0.5 py-0.5 text-left w-5"></th>
-                    <th onClick={function(){toggleShopSort("year");}} className="px-0.5 py-0.5 text-left cursor-pointer hover:text-white select-none whitespace-nowrap">Yr{sortArrow("year")}</th>
-                    <th onClick={function(){toggleShopSort("product");}} className="px-0.5 py-0.5 text-left cursor-pointer hover:text-white select-none">Product{sortArrow("product")}</th>
-                    <th onClick={function(){toggleShopSort("variant");}} className="px-0.5 py-0.5 text-left cursor-pointer hover:text-white select-none">Var{sortArrow("variant")}</th>
-                    <th onClick={function(){toggleShopSort("cardNo");}} className="px-0.5 py-0.5 text-left cursor-pointer hover:text-white select-none whitespace-nowrap">#{sortArrow("cardNo")}</th>
-                    <th onClick={function(){toggleShopSort("sn");}} className="px-0.5 py-0.5 text-left cursor-pointer hover:text-white select-none whitespace-nowrap">SN{sortArrow("sn")}</th>
-                    <th onClick={function(){toggleShopSort("price");}} className="px-0.5 py-0.5 text-right cursor-pointer hover:text-white select-none whitespace-nowrap">Price{sortArrow("price")}</th>
-                    <th onClick={function(){toggleShopSort("score");}} className="px-0.5 py-0.5 text-center cursor-pointer hover:text-white select-none whitespace-nowrap">M{sortArrow("score")}</th>
-                    <th className="px-0.5 py-0.5 text-center whitespace-nowrap">C E T</th>
+                  <tr>
+                    <th className="sc-status" aria-label="Status"><span className="sc-label">Status</span></th>
+                    {[
+                      ["year","year","Year"],["product","product","Set"],["cardNo","num","Card"],
+                      ["variant","finish","Variant"],["sn","run","No."],["price","price","Price"]
+                    ].map(function(col){return (
+                      <th key={col[0]} className={"sc-"+col[1]} aria-sort={shopSort.col===col[0] ? shopSort.dir==="asc" ? "ascending":"descending":"none"}>
+                        <button onClick={function(){toggleShopSort(col[0]);}}>{col[2]}{sortArrow(col[0])}</button>
+                      </th>
+                    );})}
+                    <th className="sc-open" aria-label="Details"></th>
                   </tr>
                 </thead>
                 <tbody>
@@ -7802,194 +7917,100 @@ function COMCScannerPanel(props) {
                       }
                     }
                     var isPriceDrop = hasPriceDrop && !seenDrops[origIdx];
-                    var rowBg = isPriceDrop ? "bg-amber-900/30 border-l-2 border-l-amber-400"
-                      : isWatching ? "bg-gray-800/30 opacity-40 border-l-2 border-l-gray-500"
-                      : isActiveTarget ? "bg-pink-900/20 border-l-2 border-l-pink-500"
-                      : hasBid ? "bg-gray-800/30 opacity-40"
-                      : !isExact ? "bg-gray-800/40"
-                      : isApplied ? "bg-green-900/10 opacity-50"
-                      : isNeed ? "bg-green-900/20"
-                      : "bg-blue-900/15 opacity-60";
-                    var badge = !isExact ? { text: m || p.matchReview ? "CHECK" : "N/A", color: "bg-amber-950 text-amber-300" }
-                      : isPriceDrop ? { text: "\u2193 " + parsedMoney(p, priceDropAmt), color: "bg-amber-500 text-gray-900 font-black" }
-                      : isWatching ? { text: "\uD83D\uDC41", color: "bg-gray-700 text-gray-300" }
-                      : isActiveTarget ? { text: "\uD83C\uDFAF", color: "bg-pink-700 text-pink-200" }
-                      : hasBid ? { text: "BID", color: "bg-orange-800 text-orange-200" }
-                      : isApplied ? { text: "\u2713", color: "bg-green-800 text-green-300" }
-                      : isNeed ? { text: "NEED", color: "bg-green-600 text-white" }
-                      : matchedState && matchedState.owned && matchedState.inTransit ? { text: "OWN + TRNS", color: "bg-green-800 text-green-200" }
-                      : cardStatus === "owned" ? { text: "OWN", color: "bg-green-800 text-green-200" }
-                      : { text: "TRNS", color: "bg-emerald-800 text-emerald-200" };
-
+                    var fields = scanColumns(item);
+                    var status = !isExact ? "Review" : matchedState.owned && matchedState.inTransit ? "Both" :
+                      isNeed ? "Need" : matchedState.owned ? "Owned" : "Transit";
+                    var badge = isPriceDrop ? "↓ Price" : isApplied ? "Added" : hasBid ? "Bid placed" :
+                      isWatching ? "Watching" : isActiveTarget ? "Target" : status;
+                    var shade = isPriceDrop || !isExact || hasBid ? "#f9c568" : isTargeted ? "#f6abd4" :
+                      isNeed ? "#8ce7ab" : status === "Transit" ? "#8fccff" : status === "Both" ? "#ccb6ff" : "#aac2c8";
+                    var kind = parsedPriceKind(p);
+                    var price = parsedMoney(p,scanPrice.amount);
+                    var summary = [p.year,fields.product,fields.cardNo,fields.variant,fields.run && "/"+fields.run,status,price].filter(Boolean).join(" · ");
+                    var extraShipping = !scanPrice.includesShipping && scanPrice.amount != null && (p.source==="eBay" || p.shipping) && p.priceBasis !== "order_total";
                     return (
                       <React.Fragment key={origIdx}>
-                        <tr className={"border-b border-gray-800 hover:bg-gray-700/30 cursor-pointer " + rowBg} onClick={function(){ toggleExpand(origIdx); }}>
-                          <td className="px-0.5 py-0.5 text-center">
-                            <span className={"inline-block px-0.5 py-0 rounded text-[8px] font-bold " + badge.color}>{badge.text}</span>
+                        <tr className="scan-row" data-open={!!isExp} onClick={function(){toggleExpand(origIdx);}}>
+                          <td className="sc-status" title={badge+" · "+status} style={{color:shade}}>
+                            <span className="sc-indicator" aria-hidden="true"></span><span className="sc-label">{badge}</span>
                           </td>
-                          <td className="px-0.5 py-0.5 text-gray-500 ">{("'" + String(p.year).slice(-2))}</td>
-                          <td className="px-0.5 py-0.5 text-gray-500 truncate" style={{fontSize:"8px",maxWidth:"clamp(60px,8vw,120px)"}} title={isExact ? m.card.product : p.product}>{isExact ? m.card.product.replace(/^\d{4}\s*/, "") : p.product}</td>
-                          <td className="px-0.5 py-0.5 text-gray-300 truncate" style={{maxWidth:"clamp(90px,12vw,200px)"}} title={isExact ? m.card.cardSet + (p.variant && p.variant !== (m.card.cardSet || "Base") ? " (listing: " + p.variant + ")" : "") : p.variant}>{isExact ? (m.card.cardSet || "Base") : (p.matchReview ? (window.CollectionScanner.plateInfo(p.rawSet).plate ? "Printing plate · check" : "Verify variant") : (p.variant || "—"))}{isExact && sspBadge(m.card.cardSet)}{p.isAuto ? <span className="ml-0.5 text-yellow-400 text-[8px] font-bold bg-yellow-900/50 px-0.5 rounded">AU</span> : ""}{p.graded ? <span className="ml-0.5 text-pink-400 text-[8px] font-bold bg-pink-900/50 px-0.5 rounded">{p.graded}</span> : ""}</td>
-                          <td className="px-0.5 py-0.5 font-mono whitespace-nowrap">{isExact ? <span className="text-gray-400">{m.card.cardNumber}</span> : (p.cardNoClean || p.cardNo ? <span className="text-gray-400">{p.cardNoClean || p.cardNo}</span> : "")}</td>
-                          <td className="px-0.5 py-0.5 font-mono whitespace-nowrap">{p.serial ? <span className="text-yellow-300 font-bold bg-yellow-900/30 px-0.5 rounded">{"#" + p.serial}</span> : ""}{p.printRun ? <span className="text-purple-400 font-bold">{"/" + p.printRun}</span> : (isExact && m.card.copies ? <span className="text-purple-400/60">{"/" + m.card.copies}</span> : "")}</td>
-                          <td className={"px-0.5 py-0.5 text-right font-bold whitespace-nowrap " + (isNeed ? "text-green-300" : "text-gray-500")} style={{fontSize:"10px"}}>{p.listingType === "auction" ? <span className="text-red-400" style={{fontSize:"7px"}} title={"Auction - " + (p.bids || 0) + " bids"}>{"\uD83D\uDD28"}</span> : p.listingType === "best_offer" ? <span className="text-cyan-400" style={{fontSize:"7px"}} title="Best Offer">{"\uD83E\uDD1D"}</span> : ""}{parsedMoney(p,scanPrice.amount)}<span className="block text-[8px] font-normal text-gray-400">{window.TrackerMarket.kindLabel(parsedPriceKind(p))} · {scanPrice.detail}</span>{p.source === "SportLots" && p.slQuantity ? <span className="text-blue-400 block" style={{fontSize:"8px"}}>{"x" + p.slQuantity}</span> : ""}{p.source === "Whatnot" && p.seller ? <span className="text-violet-400 block" style={{fontSize:"8px"}}>{p.seller}</span> : ""}{p.source === "130point" && p._130pt ? <span className={p._130pt.forSale ? "text-lime-400 block" : "text-teal-500 block"} style={{fontSize:"7px"}} title={p._130pt.forSale ? "For Sale - ends " + p._130pt.date : p._130pt.isBestOffer ? "Listed " + parsedMoney(p, p._130pt.listPrice) + " sold " + parsedMoney(p, p._130pt.salePrice) : "Fixed price"}>{p._130pt.forSale ? "\uD83C\uDFF7\uFE0F" : ""}{p._130pt.forSale ? "" : p._130pt.date}{p._130pt.isBestOffer && !p._130pt.forSale ? " -" + p._130pt.discount + "%" : ""}</span> : ""}</td>
-                          <td className="px-0.5 py-0.5 text-center">
-                            {isExact ? <span className={"text-[9px] font-bold " + (m.variantMismatch ? "text-yellow-400" : "text-green-400")}>{(m.override ? "\ud83d\udccc" : m.score + "%" + (m.variantMismatch ? "\u26a0" : ""))}</span> : m ? <span className="text-[9px] text-red-400">~{m.score}%</span> : <span className="text-gray-600 text-[9px]">-</span>}
+                          <td className="sc-year">{p.year}</td>
+                          <td className="sc-product" title={fields.product}>{fields.product}</td>
+                          <td className="sc-num" title={fields.cardNo}>{fields.cardNo}</td>
+                          <td className="sc-finish" title={summary}>
+                            <bdi dir="ltr">{fields.variant}{isExact && sspBadge(m.card.cardSet)}
+                              {p.isAuto && !/auto|signature/i.test(fields.variant) && <span className="ml-1 text-amber-300">AU</span>}
+                              {p.graded && <span className="ml-1 text-pink-300">{p.graded}</span>}
+                            </bdi>
                           </td>
-                          <td className="px-0.5 py-0.5 text-center" onClick={function(e){e.stopPropagation();}}>
-                            <span className="flex gap-0.5 justify-center items-center" style={{fontSize:"9px"}}>
-                              {isExact && comcUrl(m.card) && <a href={comcUrl(m.card)} target="_blank" rel="noopener noreferrer" className="text-orange-400 hover:text-orange-200 font-bold" title="COMC">C</a>}
-                              {isExact && <a href={ebayUrl(m.card)} target="_blank" rel="noopener noreferrer" className="text-yellow-400 hover:text-yellow-200 font-bold" title="eBay">E</a>}
-                              {isExact && <a href={tcdbUrl(m.card)} target="_blank" rel="noopener noreferrer" className="text-cyan-400 hover:text-cyan-200 font-bold" title="TCDB">T</a>}
-                              {isExact && !multiSubject && <a href={sportLotsUrl()} target="_blank" rel="noopener noreferrer" className="text-blue-400 hover:text-blue-200 font-bold" title="SportLots">S</a>}
-                              {isExact && <a href={whatnotUrl(m.card)} target="_blank" rel="noopener noreferrer" className="text-violet-400 hover:text-violet-200 font-bold" title="Whatnot">W</a>}
-                              {isExact && <a href={pt130Url(m.card)} target="_blank" rel="noopener noreferrer" className="text-teal-400 hover:text-teal-200 font-bold" title="130point">P</a>}
-                              {/* Inline target toggle: cycles not targeted → active → watching → untargeted */}
-                              {pricingEnabled && p.recordType !== "purchase" && isExact && isNeed && !isApplied && !hasBid && <button title="Watch this listing; ownership stays unchanged" onClick={function(){ addTarget(p, item.match, "watching"); }} className="ml-0.5 px-1 py-0 bg-yellow-700 hover:bg-yellow-600 text-white rounded font-bold" style={{fontSize:"8px"}}>+</button>}
-                              {isApplied && <span className="text-green-400 font-bold" style={{fontSize:"8px"}}>✓</span>}
-                              {!isExact && <button onClick={function(){ openAddForm(origIdx); }} className="px-1 py-0 bg-yellow-700 hover:bg-yellow-600 text-white rounded font-bold" style={{fontSize:"8px"}}>Pick</button>}
-                              {pricingEnabled && p.recordType !== "purchase" && (isNeed || !isExact) && !isTargeted && <button onClick={function(e){ e.stopPropagation(); addTarget(p, m, "active"); }} className="text-pink-400/40 hover:text-pink-300 font-bold" style={{fontSize:"9px"}} title="Pin as target">{"\uD83C\uDFAF"}</button>}
-                              {isActiveTarget && <button onClick={function(e){ e.stopPropagation(); toggleTargetStatus(targetMatch.id); }} className="text-pink-400 font-bold" style={{fontSize:"9px"}} title="Click: switch to watching">{"\uD83C\uDFAF"}</button>}
-                              {isWatching && <button onClick={function(e){ e.stopPropagation(); removeTarget(targetMatch.id); }} className="text-gray-400 font-bold" style={{fontSize:"9px"}} title="Click: unpin target">{"\uD83D\uDC41"}</button>}
-                              {p.source === "eBay" && isExact && isNeed && (p.listingType === "auction" || p.listingType === "best_offer") && <button onClick={function(e){ e.stopPropagation(); var bk = (p.rawSet || "").trim(); if (!bk) return; var b = loadEbayBids(); if (b[bk]) { delete b[bk]; } else { b[bk] = { date: new Date().toISOString().slice(0,10) }; } saveEbayBids(b); setEbayBids(Object.assign({}, b)); }} className={"px-1 py-0 rounded font-bold " + (hasBid ? "bg-orange-700 text-orange-100" : "bg-gray-700 text-orange-400 hover:bg-orange-800")} style={{fontSize:"7px"}} title={hasBid ? "Click to un-bid" : "Mark as bid placed"}>{hasBid ? "BID" : "Bid"}</button>}
-                            </span>
+                          <td className="sc-run" title={fields.run && !p.printRun ? "Catalogue print run" : undefined}>
+                            {p.serial && <span className="text-amber-200">{p.serial}</span>}{fields.run ? "/"+fields.run : ""}
                           </td>
-                        </tr>
-                        {/* Listing title row - always visible */}
-                        <tr className={"border-b border-gray-800/30 " + rowBg} onClick={function(){ toggleExpand(origIdx); }} style={{cursor:"pointer"}}>
-                          <td colSpan={9} className="pl-6 pr-1 py-0 truncate" style={{fontSize:"8px",maxWidth:"0",lineHeight:"1.3"}}>
-                            {!isExact && p.matchReview && <span className="text-amber-300 mr-2">{p.matchReview}</span>}<span className="text-slate-400">{p.rawSet}</span>
+                          <td className="sc-price" title={window.TrackerMarket.kindLabel(kind)+" · "+scanPrice.detail}>
+                            {kind!=="asking" && <small>{kind==="current_bid"?"Bid":kind==="sold"?"Sold":"Paid"}</small>}
+                            {price}{extraShipping && <sup aria-label="Shipping not included">+</sup>}
+                          </td>
+                          <td className="sc-open">
+                            <button aria-label={summary} aria-expanded={!!isExp} onClick={function(e){e.stopPropagation();toggleExpand(origIdx);}}>{isExp?"⌄":"›"}</button>
                           </td>
                         </tr>
                         {isExp && (
-                          <tr className={"border-b border-gray-700 " + rowBg}>
-                            <td colSpan={9} className="px-2 py-1">
-                              {hasPriceDrop && (
-                                <div className="mb-1 px-2 py-0.5 rounded bg-amber-900/50 border border-amber-500 text-amber-200 font-bold" style={{fontSize:"10px"}}>
-                                  {"\u2193"} Price drop! Was {parsedMoney(p, targetMatch.watchPrice || targetMatch.price)} when watched; now {parsedMoney(p, p.totalPrice || p.price)} (save {parsedMoney(p, priceDropAmt)})
+                          <tr>
+                            <td colSpan={8} className="scan-detail">
+                              <div>
+                                <div className="text-slate-100">{p.rawSet}</div>
+                                {isExact ? <div className="text-sky-200">{m.card.product} · #{m.card.cardNumber} · {m.card.cardSet || "Base"}{fields.run && " /"+fields.run} · {status==="Both"?"Owned + In Transit":status}{m.override?" · Pinned":""}</div>
+                                  : <div className="text-amber-300">{p.matchReview || "Choose a matching card"}</div>}
+                                <div className="scan-meta">
+                                  <span>{window.TrackerMarket.kindLabel(kind)} {parsedMoney(p)}</span>
+                                  {scanPrice.detail && <span>{scanPrice.detail}</span>}
+                                  {scanPrice.includesShipping && +p.shippingNum > 0 && <span>Total {price}</span>}
+                                  {hasPriceDrop && <span className="text-amber-200">Down {parsedMoney(p,priceDropAmt)} since watching</span>}
+                                  {p.seller && p.seller !== p.source && <span>{p.seller}</span>}
+                                  {p.graded && <span>{p.graded}</span>}
+                                  {p.listingType==="auction" && <span>{p.bids||0} bids</span>}
+                                  {p.timeLeft && <span>{p.timeLeft}</span>}
+                                  {p.listingType==="best_offer" && <span>Best offer</span>}
+                                  {p.binPrice && <span>Buy now {parsedMoney(p,p.binPrice)}</span>}
+                                  {p.slQuantity && <span>{p.slQuantity} sellers</span>}
+                                  {p._130pt && <span>{p._130pt.date}{p._130pt.isBestOffer && !p._130pt.forSale ? " · "+p._130pt.discount+"% off "+parsedMoney(p,p._130pt.listPrice) : ""}</span>}
                                 </div>
-                              )}
-                              <div className="grid grid-cols-2 gap-x-3 gap-y-0.5" style={{fontSize:"10px"}}>
-                                <div>
-                                  <span className="text-gray-500">Full listing: </span>
-                                  <span className="text-gray-300">{p.rawSet}</span>
-                                </div>
-                                <div>
-                                  <span className="text-gray-500">Print run: </span>
-                                  <span className="text-gray-300">{p.printRun ? "/" + p.printRun : "N/A"}</span>
-                                </div>
-                                {p.source === "eBay" && (
-                                  <React.Fragment>
-                                    <div>
-                                      <span className="text-gray-500">Shipping: </span>
-                                      <span className="text-gray-300">{p.shipping ? window.TrackerMarket.formatMoney(p.shippingNum != null ? p.shippingNum : p.shipping, p.shippingCurrency) : "Not recorded"}</span>
-                                      <span className="text-yellow-400 ml-2 font-bold">{p.totalPrice ? "Total: " + parsedMoney(p, p.totalPrice) : ""}</span>
-                                    </div>
-                                    <div>
-                                      <span className="text-gray-500">Time left: </span>
-                                      <span className="text-gray-300">{p.timeLeft || "N/A"}</span>
-                                      {p.listingType === "auction" && <span className="ml-1 text-red-400">{"" + (p.bids || 0) + " bids"}</span>}
-                                      {p.listingType === "bin" && <span className="ml-1 text-green-400">BIN</span>}
-                                      {p.listingType === "best_offer" && <span className="ml-1 text-cyan-400">(OBO)</span>}
-                                    </div>
-                                    {p.graded && <div><span className="text-gray-500">Graded: </span><span className="text-purple-400 font-bold">{p.graded}</span></div>}
-                                    {listingHasAutograph(p) && <div><span className="text-gray-500">Auto: </span><span className="text-yellow-400 font-bold">Yes - Autograph</span></div>}
-                                    {p.binPrice && <div><span className="text-gray-500">BIN Price: </span><span className="text-green-300">{parsedMoney(p, p.binPrice)}</span></div>}
-                                  </React.Fragment>
-                                )}
-                                {p.source === "SportLots" && (
-                                  <React.Fragment>
-                                    <div>
-                                      <span className="text-gray-500">Available from: </span>
-                                      <span className="text-blue-300 font-bold">{p.slQuantity || "?"} seller{p.slQuantity !== "1" ? "s" : ""}</span>
-                                    </div>
-                                    <div>
-                                      <span className="text-gray-500">Low price: </span>
-                                      <span className="text-green-300 font-bold">{parsedMoney(p)}</span>
-                                    </div>
-                                  </React.Fragment>
-                                )}
-                                {p.source === "Whatnot" && (
-                                  <React.Fragment>
-                                    <div>
-                                      <span className="text-gray-500">Seller: </span>
-                                      <span className="text-violet-300 font-bold">{p.seller || "Unknown"}</span>
-                                    </div>
-                                    <div>
-                                      <span className="text-gray-500">Price: </span>
-                                      <span className="text-green-300 font-bold">{parsedMoney(p)}</span>
-                                    </div>
-                                  </React.Fragment>
-                                )}
-                                {isExact && (
-                                  <div>
-                                    <span className="text-gray-500">Matched to: </span>
-                                    <span className="text-cyan-300">{"#" + m.card.id + " - " + m.card.product + " " + m.card.cardSet + " #" + m.card.cardNumber}</span>
-                                    {m.override && <span className="ml-1 text-yellow-400 text-[9px]">{"pinned"}</span>}
-                                  </div>
-                                )}
-                                {isExact && (
-                                  <div>
-                                    <span className="text-gray-500">DB Status: </span>
-                                    <span className={cardStatus === "owned" ? "text-green-300" : cardStatus === "in_transit" ? "text-emerald-300" : "text-red-400"}>
-                                      {matchedState?.owned && matchedState.inTransit ? "Owned + In Transit" : cardStatus === "owned" ? "Owned" : cardStatus === "in_transit" ? "In Transit" : "Not Owned"}
-                                    </span>
-                                  </div>
-                                )}
-                                {!isExact && m && (
-                                  <div className="col-span-2">
-                                    <span className="text-gray-500">Closest candidate: </span>
-                                    <span className="text-yellow-400/70">{"#" + m.card.id + " - " + m.card.product + " " + m.card.cardSet + " #" + m.card.cardNumber}</span>
-                                    <span className="text-red-400/60 ml-1">{p.matchReview || "Check variant"}</span>
-                                  </div>
-                                )}
-                                {!isExact && !m && (
-                                  <div className="col-span-2">
-                                    <span className="text-red-400/60">{p.matchReview || "No matching card found in database."}</span>
-                                  </div>
-                                )}
-                                {/* Compact action bar */}
-                                <div className="col-span-2 mt-1 flex gap-0.5 flex-wrap items-center" style={{fontSize:"9px"}}>
-                                  {/* Site links - logo styled */}
-                                  {p.source === "eBay" && p.rawSet && <a href={"https://www.ebay.com/sch/i.html?_nkw=" + encodeURIComponent(p.rawSet)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0 bg-yellow-500/20 border border-yellow-500/60 text-yellow-200 rounded hover:bg-yellow-500/40 font-bold no-underline" title="Search this exact title on eBay">{"\uD83D\uDD0D Title"}</a>}
-                                  {isExact && comcUrl(m.card) && <a href={comcUrl(m.card)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center text-[9px] px-1 py-0 rounded font-bold no-underline" style={{background:"#8b1a1a",borderWidth:1,borderColor:"#c62828",color:"#ffcdd2"}} title="Open on COMC">COMC</a>}
-                                  {isExact && <a href={ebayUrl(m.card)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center text-[9px] px-1 py-0 rounded font-bold no-underline" style={{background:"#1a3a6b",borderWidth:1,borderColor:"#3b82f6",color:"#93c5fd"}} title="Search this card on eBay">eBay</a>}
-                                  {isExact && <a href={tcdbUrl(m.card)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center text-[9px] px-1 py-0 rounded font-bold no-underline" style={{background:"#7c3600",borderWidth:1,borderColor:"#c2410c",color:"#fed7aa"}} title="View on TCDB">TCDB</a>}
-                                  {isExact && <a href={pt130Url(m.card)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center text-[9px] px-1 py-0 rounded font-bold no-underline" style={{background:"#134e4a",borderWidth:1,borderColor:"#2dd4bf",color:"#99f6e4"}} title="130point sold prices">130pt</a>}
-                                  {isExact && <a href={tcdbSearchUrl(m.card)} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-[9px] px-1 py-0 rounded font-bold no-underline" style={{background:"#7c3600",borderWidth:1,borderColor:"#c2410c",color:"#fed7aa",opacity:0.7}} title="View all variants of this card on TCDB">Set <span className="text-[7px] bg-yellow-600 text-black px-0.5 rounded font-bold">WIP</span></a>}
+                                <div className="scan-actions">
+                                  {!isExact && <button onClick={function(){openAddForm(origIdx);}} className="bg-amber-800 text-white">Pick card</button>}
+                                  {p.source === "eBay" && p.rawSet && <a href={"https://www.ebay.com/sch/i.html?_nkw="+encodeURIComponent(p.rawSet)} target="_blank" rel="noopener noreferrer">Search title</a>}
+                                  {isExact && [
+                                    ["COMC",comcUrl(m.card)],["eBay",ebayUrl(m.card)],["TCDB",tcdbUrl(m.card)],
+                                    ["SportLots",!multiSubject && sportLotsUrl()],["Whatnot",whatnotUrl(m.card)],
+                                    ["130point",pt130Url(m.card)],["Set",tcdbSearchUrl(m.card)]
+                                  ].map(function(link){return link[1] ? <a key={link[0]} href={link[1]} target="_blank" rel="noopener noreferrer">{link[0]}</a> : null;})}
                                   {isExact && <button onClick={function(e){ e.stopPropagation(); setDetailedCardId(m.card.id); setActiveTab("detailed"); }} className="inline-flex items-center text-[9px] px-1 py-0 bg-purple-900/50 border border-purple-500/60 text-purple-300 rounded hover:bg-purple-800/50 font-bold" title="Open in Detailed tab">Detail</button>}
-                                  {/* Divider */}
-                                  <span style={{color:"#2a3f5f"}}>|</span>
                                   {/* Actions */}
-                                  <button onClick={function(e){ e.stopPropagation(); var txt = p.rawSet || (p.year + " " + p.product + " " + (p.variant || "Base") + " #" + (p.cardNo || "")); navigator.clipboard.writeText(txt).then(function(){}); var btn = e.target; btn.textContent = "\u2714"; setTimeout(function(){ btn.textContent = "\uD83D\uDCCB"; }, 1200); }} className="text-[9px] px-1 py-0 bg-gray-700/60 border border-gray-600 text-gray-300 rounded hover:bg-gray-600/60" title="Copy listing title">{"\uD83D\uDCCB"}</button>
-                                  <button onClick={function(e){ e.stopPropagation(); var key = (p.rawSet || "").trim(); if (!key) return; var bl = loadEbayBlocked(); bl[key] = { date: new Date().toISOString().slice(0,10), reason: "flagged" }; saveEbayBlocked(bl); setEbayBlocked(Object.assign({}, bl)); }} className="text-[9px] px-1 py-0 bg-red-900/40 border border-red-700 text-red-400 rounded hover:bg-red-800/40" title="Block this listing">{"\uD83D\uDEAB"}</button>
-                                  {m && !m.override && isExact && <button onClick={function(e){ e.stopPropagation(); openAddForm(origIdx); }} className="text-[9px] px-1 py-0 bg-gray-800/40 border border-gray-600 text-gray-400 rounded hover:bg-gray-700/40" title="Reassign to different card">{"\u21C4"}</button>}
+                                  <button onClick={function(e){ e.stopPropagation(); var txt = p.rawSet || (p.year + " " + p.product + " " + (p.variant || "Base") + " #" + (p.cardNo || "")); navigator.clipboard.writeText(txt).then(function(){}); var btn = e.target; btn.textContent = "\u2714"; setTimeout(function(){ btn.textContent = "Copy"; }, 1200); }} className="text-[9px] px-1 py-0 bg-gray-700/60 border border-gray-600 text-gray-300 rounded hover:bg-gray-600/60" title="Copy listing title">{"Copy"}</button>
+                                  <button onClick={function(e){ e.stopPropagation(); var key = (p.rawSet || "").trim(); if (!key) return; var bl = loadEbayBlocked(); bl[key] = { date: new Date().toISOString().slice(0,10), reason: "flagged" }; saveEbayBlocked(bl); setEbayBlocked(Object.assign({}, bl)); }} className="text-[9px] px-1 py-0 bg-red-900/40 border border-red-700 text-red-400 rounded hover:bg-red-800/40" title="Block this listing">{"Block"}</button>
+                                  {m && !m.override && isExact && <button onClick={function(e){ e.stopPropagation(); openAddForm(origIdx); }} className="text-[9px] px-1 py-0 bg-gray-800/40 border border-gray-600 text-gray-400 rounded hover:bg-gray-700/40" title="Reassign to different card">{"Reassign"}</button>}
                                   {m && m.override && <button onClick={function(e){ e.stopPropagation(); var ck = pinKey(p); var ov = loadComcOverrides(); delete ov[ck]; saveComcOverrides(ov); setComcOverrides(Object.assign({}, ov)); var up = parsed.map(function(r, ri){ if (ri === origIdx) { var nm = matchToCards(r.parsed); return { parsed: r.parsed, match: nm, raw: r.raw }; } return r; }); setParsed(up); }} className="text-[9px] px-1 py-0 bg-red-900/40 border border-red-700 text-red-300 rounded hover:bg-red-800/40" title="Unpin match">{"\uD83D\uDCCC"}</button>}
                                   {/* Status actions */}
                                   {isExact && (isNeed || p.recordType === "purchase") && !isApplied && !hasBid && (p.recordType === "purchase" ? <button disabled={importBusy} onClick={function(e){e.stopPropagation();applyMatchTransit(origIdx);}} className="text-[9px] px-2 py-1 bg-cyan-700 hover:bg-cyan-600 text-white rounded font-bold">Stage purchase</button> :
                                     <React.Fragment>
-                                      <span style={{color:"#2a3f5f"}}>|</span>
-                                      <button onClick={function(e){ e.stopPropagation(); applyMatchTransit(origIdx); }} className="text-[9px] px-1 py-0 bg-cyan-700 hover:bg-cyan-600 text-white rounded font-bold" title="Mark as In-Transit">{"\uD83D\uDCE6 Transit"}</button>
-                                      <button onClick={function(e){ e.stopPropagation(); applyMatch(origIdx); }} className="text-[9px] px-1 py-0 bg-yellow-700 hover:bg-yellow-600 text-white rounded font-bold" title="Mark as Owned">{"\u2714 Own"}</button>
+                                      <button onClick={function(e){ e.stopPropagation(); applyMatchTransit(origIdx); }} className="text-[9px] px-1 py-0 bg-cyan-700 hover:bg-cyan-600 text-white rounded font-bold" title="Mark as In-Transit">{"Transit"}</button>
+                                      <button onClick={function(e){ e.stopPropagation(); applyMatch(origIdx); }} className="text-[9px] px-1 py-0 bg-yellow-700 hover:bg-yellow-600 text-white rounded font-bold" title="Mark as Owned">{"Own"}</button>
                                     </React.Fragment>
                                   )}
                                   {p.source === "eBay" && isExact && isNeed && (p.listingType === "auction" || p.listingType === "best_offer") && (
                                     <React.Fragment>
-                                      <span style={{color:"#2a3f5f"}}>|</span>
                                       <button onClick={function(e){ e.stopPropagation(); var bk = (p.rawSet || "").trim(); if (!bk) return; var b = loadEbayBids(); if (b[bk]) { delete b[bk]; } else { b[bk] = { date: new Date().toISOString().slice(0,10) }; } saveEbayBids(b); setEbayBids(Object.assign({}, b)); }} className={"text-[9px] px-1 py-0 rounded font-bold " + (hasBid ? "bg-orange-600 text-orange-100" : "bg-orange-900/40 border border-orange-700 text-orange-300 hover:bg-orange-800/40")}>{hasBid ? "\uD83D\uDD28 Bid Placed" : "\uD83D\uDD28 Bid"}</button>
                                     </React.Fragment>
                                   )}
                                   {/* Target actions */}
-                                  <span style={{color:"#2a3f5f"}}>|</span>
                                   {pricingEnabled && p.recordType !== "purchase" && !isTargeted && (isNeed || !isExact) && (
                                     <React.Fragment>
-                                      <button onClick={function(e){ e.stopPropagation(); addTarget(p, m, "active"); }} className="text-[9px] px-1 py-0 bg-pink-900/40 border border-pink-600 text-pink-300 rounded hover:bg-pink-800/40 font-bold" title="Save as active target - want to buy">{"\uD83C\uDFAF Target"}</button>
-                                      <button onClick={function(e){ e.stopPropagation(); addTarget(p, m, "watching"); }} className="text-[9px] px-1 py-0 bg-gray-800/40 border border-gray-600 text-gray-400 rounded hover:bg-gray-700/40" title="Save as watching - too expensive for now">{"\uD83D\uDC41 Watch"}</button>
+                                      <button onClick={function(e){ e.stopPropagation(); addTarget(p, m, "active"); }} className="text-[9px] px-1 py-0 bg-pink-900/40 border border-pink-600 text-pink-300 rounded hover:bg-pink-800/40 font-bold" title="Save as active target - want to buy">{"Target"}</button>
+                                      <button onClick={function(e){ e.stopPropagation(); addTarget(p, m, "watching"); }} className="text-[9px] px-1 py-0 bg-gray-800/40 border border-gray-600 text-gray-400 rounded hover:bg-gray-700/40" title="Save as watching - too expensive for now">{"Watch"}</button>
                                     </React.Fragment>
                                   )}
                                   {pricingEnabled && isTargeted && (
                                     <React.Fragment>
-                                      <button onClick={function(e){ e.stopPropagation(); toggleTargetStatus(targetMatch.id); }} className={"text-[9px] px-1 py-0 rounded font-bold " + (isWatching ? "bg-pink-900/40 border border-pink-600 text-pink-300 hover:bg-pink-800/40" : "bg-gray-800/40 border border-gray-600 text-gray-400 hover:bg-gray-700/40")} title={isWatching ? "Make active target" : "Move to watching"}>{isWatching ? "\uD83C\uDFAF Active" : "\uD83D\uDC41 Watch"}</button>
+                                      <button onClick={function(e){ e.stopPropagation(); toggleTargetStatus(targetMatch.id); }} className={"text-[9px] px-1 py-0 rounded font-bold " + (isWatching ? "bg-pink-900/40 border border-pink-600 text-pink-300 hover:bg-pink-800/40" : "bg-gray-800/40 border border-gray-600 text-gray-400 hover:bg-gray-700/40")} title={isWatching ? "Make active target" : "Move to watching"}>{isWatching ? "Active" : "Watch"}</button>
                                       <button onClick={function(e){ e.stopPropagation(); removeTarget(targetMatch.id); }} className="text-[9px] px-1 py-0 bg-red-900/30 border border-red-700 text-red-400 rounded hover:bg-red-800/30" title="Remove from targets">{"\u2715 Untarget"}</button>
                                     </React.Fragment>
                                   )}
@@ -8000,7 +8021,7 @@ function COMCScannerPanel(props) {
                         )}
                         {addingIdx === origIdx && (
                           <tr className="border-b border-yellow-700 bg-yellow-950/20">
-                            <td colSpan={9} className="px-3 py-2" onClick={function(e){e.stopPropagation();}}>
+                            <td colSpan={8} className="px-3 py-2" onClick={function(e){e.stopPropagation();}}>
                               <div className="text-[11px] space-y-1.5">
                                 {/* Header row */}
                                 <div className="flex items-center justify-between">

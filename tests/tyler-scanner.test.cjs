@@ -117,3 +117,71 @@ for(const cardSet of ["Base","Cyan Printing Plate"]){
  assert.equal(ctx.matchTylerEbay(p,[candidate]),null);
  assert.match(p.matchReview,/catalogue/);
 }
+
+// COMC marketplace and receipt paths must land on the same card without
+// relying on checklist order, a shared base pin, or a partial name.
+Object.assign(ctx, {COMC_OVERRIDES:{}, CARD_BY_ID:Object.fromEntries(cards.map(c=>[c.id,c]))});
+vm.runInContext([
+  part("  function comcKey(p)", "  function openAddForm("),
+  part("  var PRODUCT_MAP =", "  var EBAY_NOT_TB ="),
+  part("  function parseCOMCShopText(", "  // ---- SportLots"),
+  part("  function matchToCards(p)", "  function parseCSV(text)"),
+  part("  function detectMode(text)", "  /* --- TCDB")
+].join("\n"), ctx);
+const insert="2021 Leaf Flash - Flash Forward";
+const snippet=insert+" #FF-TB1\r\nTyler Black\r\n2 from $4.10";
+const shopRow=text=>ctx.parseCOMCShopText(text)[0];
+const comcId=text=>ctx.matchToCards(shopRow(text))?.card?.id;
+assert.equal(ctx.detectMode(snippet),"shop");
+assert.equal(shopRow(snippet).price,"4.1");
+assert.equal(comcId(snippet),101);
+assert.equal(ctx.matchTylerComc(shopRow(snippet),cards.slice().reverse()).card.id,101);
+assert.equal(ctx.matchTylerComc(shopRow(snippet),cards.filter(c=>c.id!==101)),null);
+assert.equal(ctx.matchTylerComc(shopRow(snippet),[...cards,{...ctx.CARD_BY_ID[101],id:980001}]),null);
+assert.equal(ctx.matchToCards(ctx.parseCOMCLine({"Set Name":insert,"Card No":"FF-TB1","Description":"Tyler Black"})).card.id,101);
+const pin=ctx.comcKey(shopRow(snippet));
+assert.notEqual(pin,ctx.pinKey(shopRow(snippet)));
+ctx.COMC_OVERRIDES[pin]=100;
+assert.equal(comcId(snippet),101);
+delete ctx.COMC_OVERRIDES[pin];
+for(const [color,id] of Object.entries({Silver:101,Red:100,Navy:95,Green:94,Orange:96,Pink:97,"Platinum Blue":98,Purple:99,Yellow:102})) {
+  assert.equal(comcId(insert+" - "+color+" #FF-TB1"),id,color);
+}
+for(const title of [
+  insert+" #FF-TB1\nTyler Black - Red",insert+" #FF-TB1\nTyler Black #/99",insert+" - Red #FF-TB1\nTyler Black #/99",
+  insert+" - Red #FF-TB1 #/5\nTyler Black #/99",insert+" - Navy #FF-TB1\nTyler Black #/5",
+  insert+" - Silver #FF-TB1\nTyler Black #/50",insert+" - Red Wave #FF-TB1",insert+" #FF-TB1.4",
+  "2021 Leaf Flash - [Base] #FF-TB1","2021 Leaf Flash - Flash Forward - Pre-Production Proof #FF-TB1",
+  "2024 Topps Heritage High Number - [Base] #578.4", "2024 Bowman Chrome Sapphire Edition - [Base] - Unknown #63"
+]){
+  const p=shopRow(title);
+  assert.equal(ctx.matchToCards(p),null,title);
+  assert.ok(p.matchReview,title);
+}
+const comcCases=[
+ ["2021 Leaf Valiant - Fearless Phenoms #FP-TB1",275],
+ ["2021 Leaf Trinity - Clear Autographs #CA-TB1",251],
+ ["2024 Bowman Chrome - [Base] #63",657],
+ ["2024 Bowman Chrome Sapphire Edition - [Base] #63",675],
+ ["2024 Topps Heritage High Number - [Base] #578.1",1215],
+ ["2024 Topps Heritage High Number - [Base] #578.2",1216],
+ ["2024 Topps Heritage High Number - [Base] #578.3",1217],
+ ["2024 Topps Transcendent Collection - Transcendent Icons Chrome #62.2",1275],
+ ["2024 Topps Transcendent Collection - Transcendent Icons Chrome - Orange Refractor #62.2",1277],
+ ["2024 Topps Update Series - [Base] - Golden Mirror #US150.2",1334],
+ ["2026 Topps Update Series - [Base] - HTA Black Sandglitter #US138",2036],
+ ["2024 Panini Donruss - [Base] - Red & Blue #120",757],
+ ["2025 Bowman - Paper Rookies and Veterans Retail Autographs - Blue #PRV-TB",1394],
+ ["2021 Panini Elite Extra Edition - [Base] - Prime Numbers B Signatures #33",310]
+];
+for (const [text,id] of comcCases) assert.equal(comcId(text),id,text);
+assert.equal(new Set(comcCases.slice(4,7).map(([t])=>ctx.pinKey(shopRow(t)))).size,3);
+for(const serial of ["2,026","2026"]){
+ const copy=ctx.parseCOMCShopText(snippet+"\nTyler Black #/"+serial+"\n\n2026 Topps Update Series - [Base] - Gold #US138\nTyler Black #/"+serial+"\n$2.49");
+ assert.equal(copy.length,2);
+ assert.equal(copy[0].printRun,"");
+ assert.equal(copy[1].printRun,"2026");
+ assert.equal(copy[1].price,"2.49");
+ assert.equal(ctx.matchToCards(copy[1]).card.id,2013);
+}
+console.log("Passed COMC listings, receipts, missing and conflicting colors, variation numbers and print runs.");
