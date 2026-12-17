@@ -4489,6 +4489,10 @@ function COMCScannerPanel(props) {
   var _scn = useState(_ps.scanCardNo || ""), scanCardNo = _scn[0], setScanCardNo = _scn[1];
   var _ss = useState(_ps.shopSort || {col:"price",dir:"asc"}), shopSort = _ss[0], setShopSort = _ss[1];
   var _ex = useState(_ps.expanded || {}), expanded = _ex[0], setExpanded = _ex[1];
+  var [openOffers,setOpenOffers]=useState(_ps.openOffers || {});
+  function toggleOffers(key) {
+    setOpenOffers(function(prev){return {...prev,[key]:!prev[key]};});
+  }
 
   var _mn = useState(""), manualSubject = _mn[0], setManualSubject = _mn[1];
   var _my = useState(""), manualYear = _my[0], setManualYear = _my[1];
@@ -4512,9 +4516,9 @@ function COMCScannerPanel(props) {
   // Save scanner state to parent ref on every meaningful change so it persists across tab switches
   useEffect(function() {
     if (onStateChange) {
-      onStateChange({ rawInput: rawInput, parsed: parsed, applied: applied, mode: mode, shopFilter: shopFilter, scanTags: scanTags, scanCardNo: scanCardNo, shopSort: shopSort, expanded: expanded, showInput: showInput, scanCurrency: scanCurrency });
+      onStateChange({ rawInput: rawInput, parsed: parsed, applied: applied, mode: mode, shopFilter: shopFilter, scanTags: scanTags, scanCardNo: scanCardNo, shopSort: shopSort, expanded: expanded, openOffers: openOffers, showInput: showInput, scanCurrency: scanCurrency });
     }
-  }, [rawInput, parsed, applied, mode, shopFilter, scanTags, scanCardNo, shopSort, expanded, showInput, scanCurrency]);
+  }, [rawInput, parsed, applied, mode, shopFilter, scanTags, scanCardNo, shopSort, expanded, openOffers, showInput, scanCurrency]);
 
   // --- COMC Persistent Match Overrides ---
   function loadComcOverrides() { try { return JSON.parse(localStorage.getItem(tbk("comc-overrides-v1")) || "{}"); } catch(e) { return {}; } }
@@ -4558,8 +4562,51 @@ function COMCScannerPanel(props) {
   function scanPriceTotals(items) {
     return window.TrackerMarket.formatEvidenceTotals(items.map(function(item) { var p = item.parsed, currency=parsedCurrency(p); return { price: window.TrackerMarket.scanPrice(p,currency).amount, currency: currency, kind: parsedPriceKind(p) }; }));
   }
-  function comparableListingKey(p, cardId) {
-    return cardId + "|" + parsedCurrency(p) + "|" + parsedPriceKind(p);
+  // Group only for display. Always keep the original listing and its index
+  // for per-offer actions, receipts, price evidence and manual corrections.
+  function offerGroup(key, offers) {
+    return {key:key, offers:offers, lead:offers[0],
+      count:offers.reduce(function(sum, offer) { return sum + offer.count; }, 0)};
+  }
+  function groupScanOffers(rows, blocked) {
+    var groups = new Map(), currencies = new Map(), offers = [];
+    rows.forEach(function(item,index) {
+      var p=item.parsed, match=item.match;
+      if (blocked && blocked[(p.rawSet || "").trim()]) return;
+      var kind=parsedPriceKind(p), currency=parsedCurrency(p);
+      var quote=window.TrackerMarket.scanPrice(p,currency);
+      var exact=match && match.score>=90 && !match.variantMismatch && match.card && match.card.id!=null;
+      var eligible=exact && kind!=="purchase" && p.kind!=="purchase" && !p.needsSourceReview && (!p.matchReview || match.override);
+      // Keep historical sales separate from live offers. A bid remains
+      // labelled Bid even when it is the cheapest offer.
+      var family=eligible ? JSON.stringify([p.source,match.card.id,kind==="sold"?"sold":"live"]) : null;
+      if (family && currency!=="UNKNOWN" && quote.amount!=null) {
+        if (!currencies.has(family)) currencies.set(family,new Set());
+        currencies.get(family).add(currency);
+      }
+      var count=p.source==="COMC" && kind==="asking" ? Number(p.offerCount) : 1;
+      offers.push({item:item,index:index,family:family,kind:kind,currency:currency,quote:quote,
+        count:Number.isSafeInteger(count) && count>1 ? count : 1});
+    });
+    offers.forEach(function(offer) {
+      var family=offer.family, code=offer.currency, known=currencies.get(family);
+      // An unpriced copy can trail a priced copy without inferring a currency
+      // for the former. Never compare numeric prices across currencies.
+      if (code==="UNKNOWN" && offer.quote.amount==null && known && known.size===1)
+        code=known.values().next().value;
+      var key=family ? family+"|"+code : "row:"+offer.index;
+      if (!groups.has(key)) groups.set(key,[]);
+      groups.get(key).push(offer);
+    });
+    return Array.from(groups,function(pair){
+      var sorted=pair[1].sort(function(a,b){
+        var x=a.quote.amount,y=b.quote.amount;
+        if (x==null || y==null) return Number(x==null)-Number(y==null) || a.index-b.index;
+        return x-y || Number(b.quote.includesShipping)-Number(a.quote.includesShipping) ||
+          Number(a.kind==="current_bid")-Number(b.kind==="current_bid") || a.index-b.index;
+      });
+      return offerGroup(pair[0],sorted);
+    });
   }
   // Market observations retain their evidence. Private purchase prices belong
   // in the copy inventory, never in this public market-history key.
@@ -4830,23 +4877,6 @@ function COMCScannerPanel(props) {
       }
       return r;
     });
-    // Re-apply dedup for shop/sportlots mode
-    if (mode === "shop" || mode === "sportlots" || mode === "whatnot") {
-      var seen = {};
-      var deduped = [];
-      for (var di = 0; di < updatedParsed.length; di++) {
-        var uItem = updatedParsed[di];
-        var matchId = uItem.match && uItem.match.score >= 90 ? comparableListingKey(uItem.parsed, uItem.match.card.id) : null;
-        if (!matchId) { deduped.push(uItem); continue; }
-        if (seen[matchId] === undefined) { seen[matchId] = deduped.length; deduped.push(uItem); }
-        else {
-          var existingPrice = parseFloat(deduped[seen[matchId]].parsed.price) || 999999;
-          var newPrice = parseFloat(uItem.parsed.price) || 999999;
-          if (newPrice < existingPrice) deduped[seen[matchId]] = uItem;
-        }
-      }
-      updatedParsed = deduped;
-    }
     setParsed(updatedParsed);
     setAddingIdx(null);
   }
@@ -4953,23 +4983,6 @@ function COMCScannerPanel(props) {
       var newMatch = matchToCards(r.parsed);
       return { parsed: r.parsed, match: newMatch, raw: r.raw };
     });
-    // Re-apply dedup for shop/sportlots mode
-    if (mode === "shop" || mode === "sportlots" || mode === "whatnot") {
-      var seen = {};
-      var deduped = [];
-      for (var di = 0; di < updatedParsed.length; di++) {
-        var uItem = updatedParsed[di];
-        var matchId = uItem.match && uItem.match.score >= 90 ? comparableListingKey(uItem.parsed, uItem.match.card.id) : null;
-        if (!matchId) { deduped.push(uItem); continue; }
-        if (seen[matchId] === undefined) { seen[matchId] = deduped.length; deduped.push(uItem); }
-        else {
-          var existingPrice = parseFloat(deduped[seen[matchId]].parsed.price) || 999999;
-          var newPrice = parseFloat(uItem.parsed.price) || 999999;
-          if (newPrice < existingPrice) deduped[seen[matchId]] = uItem;
-        }
-      }
-      updatedParsed = deduped;
-    }
     setParsed(updatedParsed);
     setAddingIdx(null);
   }
@@ -5603,6 +5616,7 @@ function COMCScannerPanel(props) {
         year: year, product: product, variant: variant,
         cardNo: cardNo, cardNoClean: cardNo.replace(/\.\d+$/, ""),
         serial: "", printRun: printRun, conflictingRuns: values.length>1, price: price, rawPrice: rawPrice, source:"COMC",
+        offerCount: Number((rawPrice.match(/(?:^|\s)(\d[\d,]*)\s+from\s+(?=(?:US|C|CA|USD|CAD)?\s*[$£€¥\d])/i) || ["","1"])[1].replace(/,/g,"")),
         date: "", seller: "COMC",
         rawSet: line, description: desc || "Tyler Black", orderNum: ""
       });
@@ -5774,7 +5788,6 @@ function COMCScannerPanel(props) {
   function parseWhatnotText(text) {
     var lines = text.split("\n");
     var results = [];
-    var seenTitles = {};
     for (var i = 0; i < lines.length; i++) {
       var line = lines[i].trim();
       // Look for price lines: US$XX.XX, US$XX, £XX, £XX.XX
@@ -5830,10 +5843,7 @@ function COMCScannerPanel(props) {
       if (excluded) continue;
       // Skip team lots / bundles
       if (/team lot|you pick|pick your card|complete your set|card lot/i.test(title)) continue;
-      // Deduplicate by title
-      var titleKey = title.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (seenTitles[titleKey]) continue;
-      seenTitles[titleKey] = true;
+      // Different sellers can use the same title. Keep each priced block.
       // Use eBay title parser (reusable across marketplaces)
       var parsed = parseEbayTitle(title);
       parsed.price = price;
@@ -7102,7 +7112,7 @@ function COMCScannerPanel(props) {
   }
   function finishScan(rows) {
     setParsed(rows);
-    setApplied({}); setExpanded({}); setAddingIdx(null); setSeenDrops({});
+    setApplied({}); setExpanded({}); setOpenOffers({}); setAddingIdx(null); setSeenDrops({});
     setScanTags({auto:false,sn:false,graded:false});
     setScanCardNo("");
     if (!rows.length) {
@@ -7170,30 +7180,7 @@ function COMCScannerPanel(props) {
       }
       saveScanHistory(batchPH);
     }
-    // Dedup: same card listed in multiple conditions (NM, EX, PSA 10, etc.)
-    // Keep only the lowest price listing per matched card ID
-    var seen = {};
-    var deduped = [];
-    for (var di = 0; di < shopResults.length; di++) {
-      var item = shopResults[di];
-      var matchId = item.match && item.match.score >= 90 ? comparableListingKey(item.parsed, item.match.card.id) : null;
-      if (!matchId) {
-        deduped.push(item);
-        continue;
-      }
-      if (seen[matchId] === undefined) {
-        seen[matchId] = deduped.length;
-        deduped.push(item);
-      } else {
-        // Compare prices, keep lower
-        var existingPrice = parseFloat(deduped[seen[matchId]].parsed.price) || 999999;
-        var newPrice = parseFloat(item.parsed.price) || 999999;
-        if (newPrice < existingPrice) {
-          deduped[seen[matchId]] = item;
-        }
-      }
-    }
-    finishScan(deduped);
+    finishScan(shopResults);
   }
 
   function runScanner() {
@@ -7235,8 +7222,8 @@ function COMCScannerPanel(props) {
     // Auto-detect: if user pasted 130point data into wrong tab
     if (effectiveMode !== "130pt" && ((rawInput.indexOf("Sold Via:") !== -1 && rawInput.indexOf("Sale Price:") !== -1) || (rawInput.indexOf("Current Price:") !== -1 && rawInput.indexOf("BIN Sale") !== -1 && rawInput.indexOf("End Date:") !== -1))) {
       setMode("130pt");
-      setPt130Filter("sold");
       var ptItems2 = parse130PointText(rawInput).concat(parse130PointForSale(rawInput));
+      setPt130Filter(ptItems2.some(function(p){return !p._130pt.forSale;}) ? "sold" : "forsale");
       var ptResults2 = ptItems2.map(function(p) { var match = matchToCards(p); return { parsed: p, match: match, raw: p.rawSet }; });
       var ptBatch2 = loadPriceHistory();
       for (var pt2i = 0; pt2i < ptResults2.length; pt2i++) { var pt2 = ptResults2[pt2i]; if (pt2.match && pt2.match.score >= 90 && pt2.parsed.price && !pt2.parsed._130pt.forSale) recordPrice(pt2.match.card.id, pt2.parsed.price, "130point", pt2.parsed.rawSet || "", ptBatch2, pt2.parsed); }
@@ -7279,23 +7266,7 @@ function COMCScannerPanel(props) {
         }
       }
       if (pricingEnabled) saveScanHistory(slBatchPH);
-      // Dedup: same card matched from multiple conditions - keep lowest price
-      var slSeen = {};
-      var slDeduped = [];
-      for (var sdi = 0; sdi < slResults.length; sdi++) {
-        var sItem = slResults[sdi];
-        var sMatchId = sItem.match && sItem.match.score >= 90 ? comparableListingKey(sItem.parsed, sItem.match.card.id) : null;
-        if (!sMatchId) { slDeduped.push(sItem); continue; }
-        if (slSeen[sMatchId] === undefined) {
-          slSeen[sMatchId] = slDeduped.length;
-          slDeduped.push(sItem);
-        } else {
-          var sExistPrice = parseFloat(slDeduped[slSeen[sMatchId]].parsed.price) || 999999;
-          var sNewPrice = parseFloat(sItem.parsed.price) || 999999;
-          if (sNewPrice < sExistPrice) slDeduped[slSeen[sMatchId]] = sItem;
-        }
-      }
-      finishScan(slDeduped);
+      finishScan(slResults);
       // Save last SportLots paste for quick reload
       try { localStorage.setItem(tbk("last-sportlots-paste-v1"), rawInput); } catch(e) {}
     } else if (effectiveMode === "whatnot") {
@@ -7313,28 +7284,12 @@ function COMCScannerPanel(props) {
         }
       }
       if (pricingEnabled) saveScanHistory(wnBatchPH);
-      // Dedup: same card matched from multiple listings - keep lowest price
-      var wnSeen = {};
-      var wnDeduped = [];
-      for (var wdi = 0; wdi < wnResults.length; wdi++) {
-        var wItem = wnResults[wdi];
-        var wMatchId = wItem.match && wItem.match.score >= 90 ? comparableListingKey(wItem.parsed, wItem.match.card.id) : null;
-        if (!wMatchId) { wnDeduped.push(wItem); continue; }
-        if (wnSeen[wMatchId] === undefined) {
-          wnSeen[wMatchId] = wnDeduped.length;
-          wnDeduped.push(wItem);
-        } else {
-          var wExistPrice = parseFloat(wnDeduped[wnSeen[wMatchId]].parsed.price) || 999999;
-          var wNewPrice = parseFloat(wItem.parsed.price) || 999999;
-          if (wNewPrice < wExistPrice) wnDeduped[wnSeen[wMatchId]] = wItem;
-        }
-      }
-      finishScan(wnDeduped);
+      finishScan(wnResults);
       // Save last Whatnot paste for quick reload
       try { localStorage.setItem(tbk("last-whatnot-paste-v1"), rawInput); } catch(e) {}
     } else if (effectiveMode === "130pt") {
-      setPt130Filter("sold");
       var ptItems = parse130PointText(rawInput).concat(parse130PointForSale(rawInput));
+      setPt130Filter(ptItems.some(function(p){return !p._130pt.forSale;}) ? "sold" : "forsale");
       var ptResults = ptItems.map(function(p) {
         var match = matchToCards(p);
         return { parsed: p, match: match, raw: p.rawSet };
@@ -7420,41 +7375,45 @@ function COMCScannerPanel(props) {
   var lowConf = parsed.filter(function(r) { return r.match && (r.match.score < 90 || r.match.variantMismatch); });
   var noMatch = parsed.filter(function(r) { return !r.match; });
 
-  // Shop mode: categorize by ownership status
-  // Score >= 90 = exact/near-exact variant match; < 90 = not in our DB
-  // Use the same evidence gate for the filter, badge, action and count.
-  var shopVisible=parsed.filter(function(r){return !ebayBlocked[(r.parsed.rawSet||"").trim()];});
+  // Apply ownership once per variant, then filter individual offers. A tag
+  // can change the cheapest visible offer without modifying the source rows.
+  var showMarketRows=["shop","ebay","sportlots","whatnot","130pt"].includes(mode);
+  var shopVisible=useMemo(function(){
+    return showMarketRows ? groupScanOffers(parsed,ebayBlocked) : [];
+  },[showMarketRows,parsed,ebayBlocked,scanPage,scanCurrency]);
+  var hiddenOffers=parsed.length-shopVisible.reduce(function(n,g){return n+g.offers.length;},0);
   var shopNeed=[],shopOwn=[],shopTransit=[],shopNoMatch=[],shopReview=[],shopBoth=0;
-  shopVisible.forEach(function(r){
+  shopVisible.forEach(function(group){
+    var r=group.lead.item;
     if(!r.match || r.match.score<90 || r.match.variantMismatch){
-      (r.match || r.parsed.matchReview ? shopReview : shopNoMatch).push(r);return;
+      (r.match || r.parsed.matchReview ? shopReview : shopNoMatch).push(group);return;
     }
-    var c=r.match.card,state=collectionCardState(c.id,statuses,cardDetails,props.copySummaries,c.checklistAliasIds);
+    var state=scanState(r.match.card);
     if(state.owned && state.inTransit)shopBoth++;
-    if(state.owned)shopOwn.push(r);
-    if(state.inTransit)shopTransit.push(r);
-    if(!state.owned&&!state.inTransit)shopNeed.push(r);
+    if(state.owned)shopOwn.push(group);
+    if(state.inTransit)shopTransit.push(group);
+    if(!state.owned&&!state.inTransit)shopNeed.push(group);
   });
   var shopUnblocked=({need:shopNeed,own:shopOwn,transit:shopTransit,review:shopReview,nomatch:shopNoMatch})[shopFilter] || shopVisible;
-  // 130pt: filter by sold vs for-sale
-  if (mode === "130pt" && pt130Filter !== "all") {
-    shopUnblocked = shopUnblocked.filter(function(r) {
-      var isFS = r.parsed._130pt && r.parsed._130pt.forSale;
-      return pt130Filter === "forsale" ? isFS : !isFS;
+  var pt130FSCount = mode==="130pt" ? shopVisible.filter(function(g){return g.lead.kind!=="sold";}).length : 0;
+  var pt130SoldCount = mode==="130pt" ? shopVisible.length-pt130FSCount : 0;
+  if (mode==="130pt" && pt130Filter!=="all") {
+    shopUnblocked=shopUnblocked.filter(function(g){return (g.lead.kind==="sold")===(pt130Filter==="sold");});
+  }
+  if (scanTags.auto || scanTags.sn || scanTags.graded) {
+    shopUnblocked = shopUnblocked.flatMap(function(g) {
+      var offers=g.offers.filter(function(offer){
+        var r=offer.item,p=r.parsed;
+        var card=r.match && r.match.score>=90 && !r.match.variantMismatch && r.match.card;
+        if (scanTags.auto && !listingHasAutograph(p) && !(card && cardHasAutograph(card))) return false;
+        if (scanTags.sn && !p.serial && !p.printRun && !(card && card.copies)) return false;
+        return !scanTags.graded || !!p.graded;
+      });
+      return offers.length ? [offerGroup(g.key,offers)] : [];
     });
   }
-  var pt130SoldCount = mode === "130pt" ? parsed.filter(function(r) { return !(r.parsed._130pt && r.parsed._130pt.forSale); }).length : 0;
-  var pt130FSCount = mode === "130pt" ? parsed.filter(function(r) { return r.parsed._130pt && r.parsed._130pt.forSale; }).length : 0;
-  // Keep card numbers aligned with the tag filters.
-  shopUnblocked = shopUnblocked.filter(function(r) {
-    var p = r.parsed;
-    if (scanTags.auto && !listingHasAutograph(p) &&
-        !(r.match && r.match.score>=90 && !r.match.variantMismatch && cardHasAutograph(r.match.card))) return false;
-    if (scanTags.sn && !p.serial && !p.printRun && !(r.match && r.match.score >= 90 && r.match.card.copies)) return false;
-    if (scanTags.graded && !p.graded) return false;
-    return true;
-  });
-  function rowNumber(r) {
+  function rowNumber(group) {
+    var r=group.lead.item;
     return r.match && r.match.score>=90 && !r.match.variantMismatch ? r.match.card.cardNumber : (r.parsed.cardNoClean||r.parsed.cardNo||"");
   }
   var shopFiltered=shopUnblocked.filter(function(r){return !scanCardNo || rowNumber(r)===scanCardNo;});
@@ -7481,16 +7440,18 @@ function COMCScannerPanel(props) {
       run: p.printRun || (c && c.copies) || ""
     };
   }
-  var shopSorted = shopFiltered.slice().sort(function(a, b) {
+  var shopSorted = shopFiltered.slice().sort(function(left, right) {
+    var a=left.lead.item, b=right.lead.item;
     var dir = shopSort.dir === "asc" ? 1 : -1;
     var col = shopSort.col;
     var av, bv;
     if (col === "price") {
-      var group = parsedCurrency(a.parsed).localeCompare(parsedCurrency(b.parsed)) || parsedPriceKind(a.parsed).localeCompare(parsedPriceKind(b.parsed));
-      if (group) return group;
-      av = window.TrackerMarket.scanPrice(a.parsed, parsedCurrency(a.parsed)).amount; bv = window.TrackerMarket.scanPrice(b.parsed, parsedCurrency(b.parsed)).amount;
+      var currencyOrder=left.lead.currency.localeCompare(right.lead.currency);
+      if (currencyOrder) return currencyOrder;
+      av=left.lead.quote.amount; bv=right.lead.quote.amount;
       if (av==null || bv==null) return Number(av==null)-Number(bv==null);
     }
+    else if (col === "count") { av=left.count; bv=right.count; }
     else if (col === "year") { av = a.parsed.year; bv = b.parsed.year; }
     else if (col === "product" || col === "variant" || col === "cardNo") {
       return dir * String(scanColumns(a)[col]).localeCompare(String(scanColumns(b)[col]), undefined, {numeric:true,sensitivity:"base"});
@@ -7504,9 +7465,16 @@ function COMCScannerPanel(props) {
     if (av < bv) return -1 * dir; if (av > bv) return 1 * dir; return 0;
   });
 
-  // Keep distinct offers for watched cards. A second serial or auction may matter.
-  var shownNeed=shopFilter==="need"?shopSorted:shopSorted.filter(function(r){return shopNeed.includes(r);});
+  // Totals do not change when a group opens or the user sorts the table.
+  var shownNeed=shopFilter==="need" ? shopSorted.map(function(g){return g.lead.item;}) : [];
   var shownVariants=new Set(shownNeed.map(function(r){return r.match.card.id;})).size;
+  var shownListings=shopSorted.reduce(function(n,g){return n+g.count;},0);
+  var offerRows=shopSorted.flatMap(function(group){
+    var open=group.count>1 && !!openOffers[group.key];
+    return (open ? group.offers : [group.lead]).map(function(offer){
+      return {group:group, offer:offer, child:offer!==group.lead, open:open};
+    });
+  });
   function toggleExpand(idx) { setExpanded(function(prev) { var n = Object.assign({}, prev); n[idx] = !n[idx]; return n; }); if (!expanded[idx]) { setSeenDrops(function(prev) { var n = Object.assign({}, prev); n[idx] = true; return n; }); } }
   function sortArrow(col) { return shopSort.col === col ? (shopSort.dir === "asc" ? " \u25B2" : " \u25BC") : ""; }
 
@@ -7723,7 +7691,7 @@ function COMCScannerPanel(props) {
       })()}
 
 
-      {parsed.length > 0 && (mode === "shop" || mode === "ebay" || mode === "sportlots" || mode === "whatnot" || mode === "130pt") && (
+      {parsed.length > 0 && showMarketRows && (
         <div className="space-y-1">
           <div className="flex items-center gap-1 bg-gray-800 rounded-lg p-1.5 flex-wrap">
             <button onClick={function(){setScanCardNo("");setShopFilter("need");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "need" ? "bg-green-600 text-white" : "bg-gray-700 text-gray-300")}>Need ({shopNeed.length})</button>
@@ -7738,9 +7706,9 @@ function COMCScannerPanel(props) {
               <button onClick={function(){setPt130Filter("forsale");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (pt130Filter === "forsale" ? "bg-lime-600 text-white" : "bg-gray-700 text-lime-300")}>For Sale ({pt130FSCount})</button>
               <button onClick={function(){setPt130Filter("all");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (pt130Filter === "all" ? "bg-gray-500 text-white" : "bg-gray-700 text-gray-300")}>Both</button>
             </React.Fragment>}
-            {shopBoth>0 && <span className="text-[10px] text-gray-400" title="These listings appear in Owned and In Transit and count once in All.">{shopBoth} in both</span>}
-            {shopVisible.length<parsed.length && <span className="text-[10px] text-gray-400">{parsed.length-shopVisible.length} hidden</span>}
-            {shopFilter==="need" && shownNeed.length>0 && <span className="ml-auto text-[11px] text-yellow-300 tabular-nums">{shownVariants} variant{shownVariants===1?"":"s"} · {shownNeed.length} listing{shownNeed.length===1?"":"s"} · {scanPriceTotals(shownNeed)}</span>}
+            {shopBoth>0 && <span className="text-[10px] text-gray-400" title="These cards appear in Owned and In Transit and count once in All.">{shopBoth} in both</span>}
+            {hiddenOffers>0 && <span className="text-[10px] text-gray-400">{hiddenOffers} hidden</span>}
+            {shopFilter==="need" && shownNeed.length>0 && <span className="ml-auto text-[11px] text-yellow-300 tabular-nums" title="Totals use the lowest visible price in each group, including known shipping.">{shownVariants} variant{shownVariants===1?"":"s"} · {shownListings} listing{shownListings===1?"":"s"} · {scanPriceTotals(shownNeed)}</span>}
           </div>
           {/* Tag filters */}
           <div className="flex items-center gap-1.5 px-2">
@@ -7872,26 +7840,28 @@ function COMCScannerPanel(props) {
                   <tr>
                     <th className="sc-status" aria-label="Status"><span className="sc-label">Status</span></th>
                     {[
-                      ["year","year","Year"],["product","product","Set"],["cardNo","num","Card"],
-                      ["variant","finish","Variant"],["sn","run","No."],["price","price","Price"]
+                      ["price","price","Price"],["sn","run","SN"],["count","count","Offers"],["cardNo","num","Card"],
+                      ["year","year","Year"],["product","product","Set"],["variant","finish","Variant / Title"]
                     ].map(function(col){return (
                       <th key={col[0]} className={"sc-"+col[1]} aria-sort={shopSort.col===col[0] ? shopSort.dir==="asc" ? "ascending":"descending":"none"}>
                         <button onClick={function(){toggleShopSort(col[0]);}}>{col[2]}{sortArrow(col[0])}</button>
                       </th>
                     );})}
-                    <th className="sc-open" aria-label="Details"></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {shopSorted.map(function(item, idx) {
+                  {offerRows.map(function(row) {
+                    var group=row.group, offer=row.offer, item=offer.item;
+                    var child=row.child, groupOpen=row.open;
+                    var unit=offer.kind==="sold"?"sales":"listings";
                     var p = item.parsed;
                     var m = item.match;
                     var isExact = m && m.score >= 90 && !m.variantMismatch;
                     var matchedState = isExact ? collectionCardState(m.card.id,statuses,cardDetails,props.copySummaries,m.card.checklistAliasIds) : null;
                     var cardStatus = matchedState ? (matchedState.owned ? "owned" : matchedState.inTransit ? "in_transit" : "not_owned") : null;
                     var isNeed = cardStatus === "not_owned";
-                    var isApplied = isExact && applied[parsed.indexOf(item)];
-                    var origIdx = parsed.indexOf(item);
+                    var origIdx = offer.index;
+                    var isApplied = isExact && applied[origIdx];
                     var isExp = expanded[origIdx];
                     var bidKey = (p.rawSet || "").trim();
                     var hasBid = bidKey && ebayBids[bidKey];
@@ -7904,7 +7874,7 @@ function COMCScannerPanel(props) {
                     var isActiveTarget = isTargeted && targetMatch && targetMatch.status === "active";
                     // Price drop detection for ALL targeted cards (active and watching)
                     var hasPriceDrop = false;
-                    var scanPrice = window.TrackerMarket.scanPrice(p, parsedCurrency(p));
+                    var scanPrice = offer.quote;
                     var priceDropAmt = 0;
                     if (isTargeted && targetMatch && parsedCurrency(p) !== "UNKNOWN" && parsedCurrency(p) === targetMatch.currency && parsedPriceKind(p) === targetMatch.priceKind) {
                       var benchmarkPrice = targetMatch.watchPrice || parseFloat(targetMatch.price) || 0;
@@ -7924,36 +7894,54 @@ function COMCScannerPanel(props) {
                       isWatching ? "Watching" : isActiveTarget ? "Target" : status;
                     var shade = isPriceDrop || !isExact || hasBid ? "#f9c568" : isTargeted ? "#f6abd4" :
                       isNeed ? "#8ce7ab" : status === "Transit" ? "#8fccff" : status === "Both" ? "#ccb6ff" : "#aac2c8";
-                    var kind = parsedPriceKind(p);
+                    var kind = offer.kind;
+                    var listingUrl = isExp && window.TrackerMarket.safeUrl(p.itemUrl || p.url || p.sourceUrl);
                     var price = parsedMoney(p,scanPrice.amount);
                     var summary = [p.year,fields.product,fields.cardNo,fields.variant,fields.run && "/"+fields.run,status,price].filter(Boolean).join(" · ");
                     var extraShipping = !scanPrice.includesShipping && scanPrice.amount != null && (p.source==="eBay" || p.shipping) && p.priceBasis !== "order_total";
                     return (
                       <React.Fragment key={origIdx}>
-                        <tr className="scan-row" data-open={!!isExp} onClick={function(){toggleExpand(origIdx);}}>
+                        <tr className="scan-row" data-open={!!isExp} data-child={child} data-group={groupOpen} onClick={function(){toggleExpand(origIdx);}}>
                           <td className="sc-status" title={badge+" · "+status} style={{color:shade}}>
                             <span className="sc-indicator" aria-hidden="true"></span><span className="sc-label">{badge}</span>
-                          </td>
-                          <td className="sc-year">{p.year}</td>
-                          <td className="sc-product" title={fields.product}>{fields.product}</td>
-                          <td className="sc-num" title={fields.cardNo}>{fields.cardNo}</td>
-                          <td className="sc-finish" title={summary}>
-                            <bdi dir="ltr">{fields.variant}{isExact && sspBadge(m.card.cardSet)}
-                              {p.isAuto && !/auto|signature/i.test(fields.variant) && <span className="ml-1 text-amber-300">AU</span>}
-                              {p.graded && <span className="ml-1 text-pink-300">{p.graded}</span>}
-                            </bdi>
-                          </td>
-                          <td className="sc-run" title={fields.run && !p.printRun ? "Catalogue print run" : undefined}>
-                            {p.serial && <span className="text-amber-200">{p.serial}</span>}{fields.run ? "/"+fields.run : ""}
                           </td>
                           <td className="sc-price" title={window.TrackerMarket.kindLabel(kind)+" · "+scanPrice.detail}>
                             {kind!=="asking" && <small>{kind==="current_bid"?"Bid":kind==="sold"?"Sold":"Paid"}</small>}
                             {price}{extraShipping && <sup aria-label="Shipping not included">+</sup>}
                           </td>
-                          <td className="sc-open">
-                            <button aria-label={summary} aria-expanded={!!isExp} onClick={function(e){e.stopPropagation();toggleExpand(origIdx);}}>{isExp?"⌄":"›"}</button>
+                          <td className="sc-run" title={fields.run && !p.printRun ? "Catalogue print run" : undefined}>
+                            {p.serial && <span className="text-amber-200">{p.serial}</span>}{fields.run ? "/"+fields.run : ""}
+                          </td>
+                          <td className="sc-count">
+                            {child ? <span aria-hidden="true">↳</span> : group.count>1 &&
+                              <button className="sc-toggle" aria-expanded={groupOpen}
+                                title={(groupOpen?"Hide":"Show")+" "+group.count+" "+unit}
+                                aria-label={(groupOpen?"Collapse ":"Show ")+group.count+" "+unit+" for "+fields.cardNo+" "+fields.variant}
+                                onClick={function(e){e.stopPropagation();toggleOffers(group.key);}}>
+                                {group.count}<span aria-hidden="true">{groupOpen?"▴":"▾"}</span>
+                              </button>}
+                          </td>
+                          <td className="sc-num" title={fields.cardNo}>{fields.cardNo}</td>
+                          <td className="sc-year">{p.year}</td>
+                          <td className="sc-product" title={fields.product}>{fields.product}</td>
+                          <td className="sc-finish">
+                            <button className="sc-title" title={p.rawSet || summary} aria-label={summary} aria-expanded={!!isExp}
+                              onClick={function(e){e.stopPropagation();toggleExpand(origIdx);}}>
+                              {p.graded && <span className="text-pink-300">{p.graded}</span>}
+                              {p.isAuto && !/auto|signature/i.test(fields.variant) && <span className="text-amber-300">AU</span>}
+                              <span className="sc-variant"><bdi dir="ltr">{fields.variant}</bdi></span>
+                              {isExact && sspBadge(m.card.cardSet)}
+                              {isExact && p.rawSet && p.rawSet!==fields.variant &&
+                                <span className="sc-listing">{p.seller && p.seller!==p.source && p.seller+" · "}{p.rawSet}</span>}
+                            </button>
                           </td>
                         </tr>
+                        {groupOpen && offer.count>1 && (
+                          <tr className="sc-from"><td colSpan={8}>
+                            COMC lists {offer.count} offers from {price}. Only the lowest price was copied.
+                            {isExact && comcUrl(m.card) && <a href={comcUrl(m.card)} target="_blank" rel="noopener noreferrer">View on COMC</a>}
+                          </td></tr>
+                        )}
                         {isExp && (
                           <tr>
                             <td colSpan={8} className="scan-detail">
@@ -7972,11 +7960,12 @@ function COMCScannerPanel(props) {
                                   {p.timeLeft && <span>{p.timeLeft}</span>}
                                   {p.listingType==="best_offer" && <span>Best offer</span>}
                                   {p.binPrice && <span>Buy now {parsedMoney(p,p.binPrice)}</span>}
-                                  {p.slQuantity && <span>{p.slQuantity} sellers</span>}
+                                  {p.slQuantity && <span>{p.slQuantity} available</span>}
                                   {p._130pt && <span>{p._130pt.date}{p._130pt.isBestOffer && !p._130pt.forSale ? " · "+p._130pt.discount+"% off "+parsedMoney(p,p._130pt.listPrice) : ""}</span>}
                                 </div>
                                 <div className="scan-actions">
                                   {!isExact && <button onClick={function(){openAddForm(origIdx);}} className="bg-amber-800 text-white">Pick card</button>}
+                                  {listingUrl && <a href={listingUrl} target="_blank" rel="noopener noreferrer">Open listing</a>}
                                   {p.source === "eBay" && p.rawSet && <a href={"https://www.ebay.com/sch/i.html?_nkw="+encodeURIComponent(p.rawSet)} target="_blank" rel="noopener noreferrer">Search title</a>}
                                   {isExact && [
                                     ["COMC",comcUrl(m.card)],["eBay",ebayUrl(m.card)],["TCDB",tcdbUrl(m.card)],

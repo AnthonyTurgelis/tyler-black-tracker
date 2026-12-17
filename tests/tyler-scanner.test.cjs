@@ -19,7 +19,7 @@ function part(start,end) {
   assert(a>=0 && b>a,start);
   return source.slice(a,b);
 }
-const ctx=vm.createContext({window,cards,HIDDEN_DUPES:hidden,scanPage:{},scanCurrency:"UNKNOWN",multiSubject:false,scanRoster:{},URL});
+const ctx=vm.createContext({window,cards,HIDDEN_DUPES:hidden,scanPage:window.ScanCurrency.pageEvidence(""),scanCurrency:"UNKNOWN",multiSubject:false,scanRoster:{},URL});
 vm.runInContext([
   part("function cardHasAutograph(card)","function CatalogScopeSelect"),
   part("function cardYear(card)","\n}")+"}",
@@ -185,3 +185,86 @@ for(const serial of ["2,026","2026"]){
  assert.equal(ctx.matchToCards(copy[1]).card.id,2013);
 }
 console.log("Passed COMC listings, receipts, missing and conflicting colors, variation numbers and print runs.");
+
+const test = require("node:test");
+const matchedRow=(p,id=2005)=>({parsed:p,match:{score:100,card:ctx.CARD_BY_ID[id]}});
+const groupRows=rows=>ctx.groupScanOffers(rows,{});
+test("The lowest shipped price leads and each serial keeps its original row",()=>{
+  const title=sn=>"2025 Panini Donruss Tyler Black Signature Series Red Auto "+sn+"/49 Brewers";
+  const input=[
+    listing(title("09"),"C $1.00","+C $8.00 shipping"),
+    listing(title("13"),"C $4.00","+C $1.00 shipping"),
+    listing(title("07")+" PSA 10","C $3.50","+C $2.00 shipping")
+  ].join("\n");
+  const rows=scan(input).map(p=>({parsed:p,match:ctx.matchToCards(p)}));
+  const before=JSON.stringify(rows), groups=groupRows(rows);
+  assert.equal(groups.length,1);
+  const group=groups[0];
+  assert.equal(group.count,3);
+  assert.deepEqual(Array.from(group.offers,o=>o.index),[1,2,0]);
+  assert.deepEqual(Array.from(group.offers,o=>o.item.parsed.serial),["13","07","09"]);
+  assert.equal(group.lead.item,rows[1]);
+  assert.equal(group.lead.quote.amount,5);
+  assert.equal(ctx.scanPriceTotals([group.lead.item]),"Asking: 5.00 CAD");
+  assert.equal(JSON.stringify(rows),before);
+  const remaining=ctx.groupScanOffers(rows,{[title("13")]:true})[0];
+  assert.equal(remaining.count,2);
+  assert.equal(remaining.lead.item,rows[2]);
+  assert.equal(remaining.lead.index,2);
+  assert.equal(remaining.lead.quote.amount,5.50);
+});
+test("Only the same confirmed variant and currency share a group",()=>{
+  const cad=scan(listing(holo))[0], usd=scan(listing(holo,"US $1.00","Free shipping"))[0];
+  const rows=[matchedRow(cad),matchedRow(usd),matchedRow(cad,2001),
+    {parsed:cad,match:null},{parsed:cad,match:null},
+    {parsed:cad,match:{score:70,card:ctx.CARD_BY_ID[2005]}},
+    {parsed:cad,match:{score:100,variantMismatch:true,card:ctx.CARD_BY_ID[2005]}},
+    matchedRow({...cad,matchReview:"Check finish"})];
+  assert.equal(groupRows(rows).length,rows.length);
+  assert.equal(groupRows([matchedRow(cad,1152),matchedRow(cad,1155)]).length,2);
+});
+test("Receipts stay independent, sold results stay apart and bids keep their labels",()=>{
+  const p=scan(listing(holo))[0], purchase=matchedRow({...p,recordType:"purchase"});
+  const sold=matchedRow({...p,recordType:"sold",price:"0.25"});
+  const bid=matchedRow({...p,kind:"current_bid",price:"0.75"});
+  const groups=groupRows([matchedRow(p),purchase,purchase,sold,bid,sold]);
+  assert.equal(groups.length,4);
+  assert.equal(groups[0].count,2);
+  assert.equal(groups[0].lead.kind,"current_bid");
+  assert.equal(groups[0].lead.item,bid);
+  assert.equal(groups[1].count,1);
+  assert.equal(groups[2].count,1);
+  assert.equal(groups[3].lead.kind,"sold");
+  assert.equal(groups[3].count,2);
+});
+test("Unpriced copies cannot lead priced offers, ties keep comparable totals first",()=>{
+  const p=scan(listing(holo,"C $3.04","Free shipping"))[0];
+  const free=matchedRow(p), extra=matchedRow({...p,shipping:"",shippingNum:null});
+  const missing=matchedRow({...p,price:"",rawPrice:""});
+  const [g]=groupRows([missing,extra,free,free]);
+  assert.equal(g.count,4);
+  assert.deepEqual(Array.from(g.offers,o=>o.index),[2,3,1,0]);
+  assert.equal(g.offers[3].quote.amount,null);
+});
+test("COMC availability counts do not generate more prices or copies",()=>{
+  const comc=ctx.parseCOMCShopText(snippet+"\n"+insert+" #FF-TB1\nTyler Black\n$3.95");
+  const rows=comc.map(p=>({parsed:p,match:ctx.matchToCards(p)}));
+  const [g]=groupRows(rows);
+  assert.equal(g.offers.length,2);
+  assert.equal(g.count,3);
+  assert.equal(g.lead.quote.amount,3.95);
+  assert.equal(g.lead.item.match.card.id,101);
+  assert.equal(groupRows([rows[0]])[0].count,2);
+  assert.equal(shopRow(snippet.replace("2 from","130 from")).offerCount,130);
+  assert.equal(shopRow(snippet.replace("2 from ","")).offerCount,1);
+});
+test("Identical Whatnot titles from different sellers retain both offers",()=>{
+  vm.runInContext(part("  function parseWhatnotText(text)", "  // Variant normalization for COMC"),ctx);
+  const title="2024 Topps Chrome Update Tyler Black #USC124 Refractor";
+  const rows=ctx.parseWhatnotText(["Card image","firstseller",title,"US$9.99","Card image","secondseller",title,"US$4.99"].join("\n"));
+  const groups=groupRows(rows.map(p=>({parsed:p,match:ctx.matchToCards(p)})));
+  assert.equal(groups.length,1);
+  assert.equal(groups[0].count,2);
+  assert.equal(groups[0].lead.item.parsed.seller,"secondseller");
+  assert.equal(groups[0].lead.quote.amount,4.99);
+});
