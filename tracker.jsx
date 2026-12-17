@@ -4524,8 +4524,8 @@ function COMCScannerPanel(props) {
   // in the copy inventory, never in this public market-history key.
   function recordPrice(cardId, price, source, title, batchPH, evidence) {
     var p = evidence || {};
-    if (p.matchReview || ebayBlocked[(p.rawSet||"").trim()]) return;
-    if (!pricingEnabled || !cardId || !price || p.recordType === "purchase" || p.kind === "purchase" || (p.priceBasis && p.priceBasis !== "item") || p.needsSourceReview) return;
+    if (!pricingEnabled || p.matchReview || !cardId || !price || p.recordType === "purchase" || p.kind === "purchase" || (p.priceBasis && p.priceBasis !== "item") || p.needsSourceReview) return;
+    if (ebayBlocked[(p.rawSet||"").trim()]) return;
     var card = CARD_BY_ID[cardId];
     var pk = card ? priceKey(card) : String(cardId);
     if (source === "eBay" || source === "Whatnot") {
@@ -5305,30 +5305,30 @@ function COMCScannerPanel(props) {
     return listings;
   }
 
-  function parseEbayBlocks(text) {
-    // A missing eBay accessibility label does not make a listing a receipt.
-    // Actual receipts use the shared parser, even when they contain that label.
-    var receipt = /(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(text) ||
-      /^[^\n|]+\|[^\n|]+\|[^\n|]+/m.test(text);
-    if (!receipt && /Opens in a new window or tab/i.test(text)) {
-      var legacy = parseEbaySearchResults(text);
-      if (legacy.length) return legacy;
-    }
-    return genericListings(text, "eBay").filter(function(p) {
-      return acceptsSubject(p.rawSet || "");
-    }).map(function(p) {
-      if (multiSubject) return p;
-      var identity = parseEbayTitle(p.rawSet);
-      return Object.assign({}, p, {
-        year: identity.year || p.year, product: identity.product || p.product,
-        cardNo: identity.cardNo || p.cardNo, cardNoClean: identity.cardNoClean || p.cardNoClean,
-        serial: identity.serial || p.serial, printRun: identity.printRun || p.printRun,
-        graded: identity.graded || p.graded, isAuto: identity.isAuto || p.isAuto
-      });
-    });
-  }
-
   function parseEbayClipboard(text) {
+    function parseEbayBlocks(text) {
+      // A missing eBay accessibility label does not make a listing a receipt.
+      // Actual receipts use the shared parser, even when they contain that label.
+      var receipt = /(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(text) ||
+        /^[^\n|]+\|[^\n|]+\|[^\n|]+/m.test(text);
+      if (!receipt && /Opens in a new window or tab/i.test(text)) {
+        var legacy = parseEbaySearchResults(text);
+        if (legacy.length) return legacy;
+      }
+      return genericListings(text, "eBay").filter(function(p) {
+        return acceptsSubject(p.rawSet || "");
+      }).map(function(p) {
+        if (multiSubject) return p;
+        var identity = parseEbayTitle(p.rawSet);
+        return Object.assign({}, p, {
+          year: identity.year || p.year, product: identity.product || p.product,
+          cardNo: identity.cardNo || p.cardNo, cardNoClean: identity.cardNoClean || p.cardNoClean,
+          serial: identity.serial || p.serial, printRun: identity.printRun || p.printRun,
+          graded: identity.graded || p.graded, isAuto: identity.isAuto || p.isAuto
+        });
+      });
+    }
+  
     var input=String(text||"").replace(/\u00a0/g," ").replace(/\r\n?/g,"\n");
     // Preserve purchase rows. Search pages may include an image title, a
     // second text title, both inline and separate accessibility labels.
@@ -5356,7 +5356,7 @@ function COMCScannerPanel(props) {
     var rows=window.CollectionScanner.ebayRows(parseEbayBlocks(input));
     return rows.map(function(p){
       if(p.recordType==="purchase")return p;
-      var q=window.TrackerMarket.scanPrice(p,parsedCurrency(p));
+      var q=window.TrackerMarket.scanPrice(p,p.currency);
       return Object.assign({},p,{totalPrice:q.includesShipping?q.amount.toFixed(2):""});
     });
   }

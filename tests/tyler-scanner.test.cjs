@@ -1,4 +1,4 @@
-// Run from the repository root with node test-tyler-scanner.cjs.
+// Run from the repository root with node --test tests/tyler-scanner.test.cjs.
 // Exercise the same parser, matcher and price totals the owner panel calls.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -6,13 +6,13 @@ const vm = require("node:vm");
 const source = fs.readFileSync("tracker.jsx", "utf8");
 const raw = JSON.parse(source.match(/^const RAW_DATA = (.*);/m)[1]);
 const hidden = new Set(JSON.parse(source.match(/const TB_HIDDEN_DUPES = new Set\((\[.*?\])\);/)[1]));
-const cards = require("./catalog-corrections.js").apply(
+const cards = require("../catalog-corrections.js").apply(
   raw.c.map(([product,cardNumber,cardSet,copies],i)=>({id:i+1,product:raw.p[product],cardNumber,cardSet,copies}))
-    .concat(require("./catalog-2026.js"))
+    .concat(require("../catalog-2026.js"))
 );
 const window = {
-  MODE:"tb", CardCatalog:require("./catalog-utils.js"), CollectionScanner:require("./scanner-utils.js"),
-  TrackerMarket:require("./market-utils.js"), ScanCurrency:require("./scan-currency.js")
+  MODE:"tb", CardCatalog:require("../catalog-utils.js"), CollectionScanner:require("../scanner-utils.js"),
+  TrackerMarket:require("../market-utils.js"), ScanCurrency:require("../scan-currency.js")
 };
 function part(start,end) {
   const a=source.indexOf(start),b=source.indexOf(end,a+start.length);
