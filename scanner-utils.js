@@ -274,7 +274,69 @@
     if (itemId) return String(entry.itemId || "") === String(itemId);
     return !!parsed.rawSet && (entry.titles || []).indexOf(parsed.rawSet) >= 0;
   }
-  var api = {norm:norm,subject:subject,cardSubjects:cardSubjects,sameSubjects:sameSubjects,subjects:subjects,parseTitle:parseTitle,match:match,candidates:candidates,parseListings:parseListings,tcdbImportStatus:tcdbImportStatus,sameListingEvidence:sameListingEvidence};
+  // A search result often has two copies of its title, one for the image
+  // and one for the link. Do not use just the title as a listing ID.
+  function ebayRows(rows) {
+    var out=[], seen=new Map();
+    function title(p){return String(p.rawSet||"").replace(/\s+/g," ").trim().toLowerCase();}
+    function id(p){return p.itemId||p.sourceItemId||p.itemUrl||"";}
+    function offer(p){return p.recordType!=="purchase" && p.kind!=="purchase" && p.recordType!=="sold" && p.kind!=="sold" && !p.orderNum;}
+    function shadow(p,other) {
+      return !!other && offer(p) && offer(other) && !p.price && !!other.price && title(p)===title(other) &&
+        (!id(p)||id(p)===id(other)) && !p.bids && !p.timeLeft && !p.shipping && !p.needsSourceReview &&
+        (!p.serial||p.serial===other.serial) && (!p.seller||p.seller==="eBay"||p.seller===other.seller) &&
+        !/[$£€¥]|\b(?:USD|CAD|GBP|EUR|AUD)\s*\d/i.test(p.currencyText||"");
+    }
+    rows.forEach(function(p,i){
+      if(!offer(p)){out.push(p);return;}
+      if(shadow(p,rows[i+1])||shadow(p,rows[i-1]))return;
+      if(!p.price || (!id(p) && (p.listingType==="auction" || p.kind==="current_bid" || p.serial))){out.push(p);return;}
+      var key=JSON.stringify([id(p),title(p),p.seller||"",p.serial||"",p.condition||"",p.currency,p.kind,p.listingType,p.price,p.shippingNum,p.shippingCurrency,p.bids,p.timeLeft]);
+      if(!seen.has(key)){seen.set(key,true);out.push(p);}
+    });
+    return out;
+  }
+
+  // Resolve plate colour after removing the player's name. A one-of-one
+  // without a finish is not evidence for the first plate in the checklist.
+  function plateInfo(value) {
+    var s=String(value||"").toLowerCase().replace(/\btyler[\s-]+black\b/g," ").replace(/\bprinting[\s-]*plates?\b/g," plate ");
+    var colors=Array.from(new Set(s.match(/\b(?:black|cyan|magenta|yellow)\b/g)||[]));
+    return {plate:/\bplates?\b/.test(s),color:colors.length===1?colors[0]:"",colors:colors};
+  }
+  function plateMatch(p,cards,hidden){
+    var title=p.rawSet||"", plate=plateInfo(title);
+    if(!plate.plate)return undefined;
+    function review(reason){p.matchReview=reason;return null;}
+    if(!plate.color)return review(plate.colors.length?"Conflicting plate colours":"Plate colour missing");
+    if(p.printRun && Number(p.printRun)!==1 || p.serial && Number(p.serial)!==1 || /\b(?:proof|reprint|facsimile|replica|lot|bundle|custom|digital|proxy)\b/i.test(title))return review("Verify plate type and numbering");
+    function num(s){return String(s||"").toLowerCase().replace(/[^a-z0-9]/g,"");}
+    function words(s){return norm(String(s||"").replace(/\(NOT_ON_TCDB\)/gi,"").replace(/bowman['’]s/ig,"bowmans").replace(/bowman chrome draft/ig,"bowman draft chrome").replace(/\bpro[\s-]*set\b/ig,"proset"));}
+    var no=num(p.cardNoClean||p.cardNo), raw=" "+words(title)+" ";
+    var possible=cards.filter(function(c){
+      if(c.archived||c.isTestCard||c.checklistAliasOf||hidden&&hidden.has(c.id)||String(c.year||c.product.slice(0,4))!==String(p.year)||String(c.copies)!=="1")return false;
+      var variant=plateInfo(c.cardSet);
+      if(!variant.plate||variant.color!==plate.color||no && num(c.cardNumber)!==no)return false;
+      if(/\b(?:proof|prototype)\b/i.test(c.cardSet))return false;
+      var product=words(c.product.replace(/^\d{4}\s+/,""));
+      var exact=raw.includes(" "+product+" ");
+      if(!exact && !(no && product==="topps chrome update" && raw.includes(" topps chrome ") && /^(usc\d+|ratb)$/.test(no)))return false;
+      if(/\b(?:sapphire|heritage|archives|inception|gilded|cosmic|finest|platinum|stadium club|trinity|valiant|flash|proset|metal|optic)\b/.test(raw)){
+        var families=raw.match(/\b(?:sapphire|heritage|archives|inception|gilded|cosmic|finest|platinum|stadium club|trinity|valiant|flash|proset|metal|optic)\b/g);
+        if(families.some(function(f){return !product.includes(f);}))return false;
+      }
+      if(/\b(?:superfractor|foilfractor|raywave|refractor|red|gold|blue|green|purple|orange|pink)\b/.test(raw))return false;
+      return true;
+    });
+    if(!no&&possible.length>1){
+      var good=possible.filter(function(c){return /\b(?:autos?|autographs?|signed)\b/.test(raw)===/\b(?:autos?|autographs?|signatures?)\b/i.test(c.cardSet) &&
+        (c.product!=="2021 Bowman Draft"||/\bchrome\b/.test(raw)===/\bchrome\b/i.test(c.cardSet));});
+      if(good.length===1 && /\b(?:autos?|autographs?|signed|chrome)\b/.test(raw))possible=good;
+    }
+    if(possible.length!==1)return review(possible.length?"Check the plate card number":"Check the plate set, number and colour");
+    return {card:possible[0],score:100};
+  }
+  var api = {ebayRows:ebayRows,plateInfo:plateInfo,plateMatch:plateMatch,norm:norm,subject:subject,cardSubjects:cardSubjects,sameSubjects:sameSubjects,subjects:subjects,parseTitle:parseTitle,match:match,candidates:candidates,parseListings:parseListings,tcdbImportStatus:tcdbImportStatus,sameListingEvidence:sameListingEvidence};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root) root.CollectionScanner = api;
 })(typeof window !== "undefined" ? window : typeof globalThis !== "undefined" ? globalThis : this);
