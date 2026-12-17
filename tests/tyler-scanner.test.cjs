@@ -82,3 +82,29 @@ for (const c of standard) {
   exact(title,c.id);
 }
 console.log("Passed listing, price, review and receipt cases and "+standard.length+" built-in checklist round trips.");
+
+// Seller wording, incomplete labels, and the distinction between card numbers and serials.
+exact("2023 Panini Chronicles Tyler Black Revolution #74 /50 Sunburst",626);
+exact("2021 Bowman Chrome Draft #BDC-200/99 Tyler Black Green Refractor",35);
+exact("2024 Topps Chrome Tyler Black #USC174 Gold Refractor /50",1121);
+exact("Tyler Black [Mini-Diamonds Gold Refractor/50] #USC124 [Rookie] 2024 Topps Chrome",1116);
+exact("2024 Topps Chrome Update Tyler Black Rookie Debut 4/30/2024",1064);
+exact("2024 Topps Update Rookie Debut Tyler Black",1300);
+exact("2025 Topps Pristine Autographs Tyler Black Milwaukee Brewers",1423);
+for(const title of [
+ "2024 Topps Chrome Update Tyler Black #USC124 Cyan Plate 1/1 AUTO",
+ "2024 Topps Update Tyler Black #US150 #US144",
+ "2024 Topps Chrome Update #USC174 Rookie Debut Tyler Black",
+ "2024 Topps Update Tyler Black Rookie & Rookie Debut",
+ "2024 Topps Chrome Update #USC174 Tyler Black Gold /50",
+ "2025 Topps Pristine #PA-TB Tyler Black Auto Pulsar",
+ prefix+" Gold /50",prefix+" 2x",prefix+" Holofoil #100/25"
+])assert(!(result(title)?.score>=90),title);
+const numeric=scan(listing("2023 Panini Chronicles Tyler Black Revolution #74 /50 Sunburst"))[0];
+assert.equal(numeric.serial,"");assert.equal(numeric.cardNo,"74");assert.equal(numeric.printRun,"50");
+assert.equal(scan("Tyler Black Topps Update #US138 Holofoil 2026\nC $3.15\nFree shipping").length,1);
+assert.equal(scan(listing(holo+" | RC | Brewers"))[0].recordType,"listing");
+assert.equal(scan(holo+" Opens in a new window or tab\nC $0.75\nFree shipping")[0].kind,"asking");
+assert.equal(scan([listing(holo),listing(holo)].join("\n")).length,2);
+const withId=listing(holo)+"\nhttps://www.ebay.ca/itm/123456789012";
+assert.equal(scan(withId+"\n"+withId).length,1);

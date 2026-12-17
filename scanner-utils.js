@@ -83,7 +83,7 @@
   }
   function titleLine(line, options) {
     line=String(line||'').trim();
-    if(!/\b(?:19|20)\d{2}(?:-\d{2})?\s+\S/.test(line)||/^(?:order\s+(?:date|total)|(?:sale|purchase|sold|end|delivery)?\s*date|delivered|expected|estimated|ship(?:ping|ped)?)\b/i.test(line))return false;
+    if(!/\b(?:19|20)\d{2}\b/.test(line.replace(/\/\s*\d+\b/g,' '))||/^(?:order\s+(?:date|total)|(?:sale|purchase|sold|end|delivery)?\s*date|delivered|expected|estimated|ship(?:ping|ped)?)\b/i.test(line))return false;
     return subjects(line,options.cards,options.roster).length>0 || /\b(?:topps|panini|bowman|donruss|prizm|national treasures|flawless|impeccable|leaf|upper deck|fleer|parkhurst|parkside|press pass|traks|action packed|score|finest|hoops|select|metal|allen.*ginter|stadium club)\b/i.test(line) || /#\S+|Opens in a new window or tab|\b(?:autographs?|refractors?|rookie|trading card|RC|PSA|BGS|SGC)\b/i.test(line);
   }
   function safeSourceUrl(value) {try {var u=new URL(String(value||''));return /^https?:$/.test(u.protocol)&&!u.username&&!u.password?u.href:'';}catch(_){return '';}}
@@ -181,7 +181,7 @@
     if (source === '130point' && /Sale Price:|Current Price:/i.test(text)) return parse130Point(text, options);
     for (var i = 0; i < lines.length; i++) {
       var line=lines[i].trim();if(!titleLine(line,options))continue;
-      var parts=line.split('|'),isPipe=parts.length>=3,title=(isPipe?parts[0]:line).replace(/Opens in a new window or tab\s*$/,'').trim(),block=[line];
+      var parts=line.split('|'),isPipe=parts.length>=3 && (source!=='eBay'||receiptPipe(line)),title=(isPipe?parts[0]:line).replace(/Opens in a new window or tab\s*$/,'').trim(),block=[line];
       if(!isPipe){for(var header=i-1;header>=0;header--){if(titleLine(lines[header],options))break;if(/^\s*Time placed\s*[:\t]/i.test(lines[header])){block=lines.slice(header,i).concat(line);break;}}}
       if(!isPipe&&!subjects(title,options.cards,options.roster).length){for(var look=1;look<=2&&i+look<lines.length;look++){if(titleLine(lines[i+look],options))break;if(subjects(lines[i+look],options.cards,options.roster).length){title+=' '+lines[i+look].trim();break;}}}
       var p=parseTitle(title,{cards:options.cards,roster:options.roster,source:source}),rawPrice=isPipe?parts[1].trim():'',explicitPrice='',orderTotal='';
@@ -276,6 +276,15 @@
   }
   // A search result often has two copies of its title, one for the image
   // and one for the link. Do not use just the title as a listing ID.
+  // Sellers also use pipes between keywords. Require an actual price column
+  // and a date (or a documented order ID) for the receipt shortcut.
+  function receiptPipe(text){
+    return String(text||"").split(/\r?\n/).some(function(line){
+      var fields=line.split("|");
+      return fields.length>=3 && /^(?:[A-Z]{1,3}\s*)?[$£€¥]?\s*\d[\d,.]*(?:\s*[A-Z]{3})?$/i.test(fields[1].trim()) &&
+        (/\d[.\s,\/-]\d|\b(?:19|20)\d\d\b/.test(fields[2]) || !!(fields[3]||"").trim());
+    });
+  }
   function ebayRows(rows) {
     var out=[], seen=new Map();
     function title(p){return String(p.rawSet||"").replace(/\s+/g," ").trim().toLowerCase();}
@@ -290,7 +299,7 @@
     rows.forEach(function(p,i){
       if(!offer(p)){out.push(p);return;}
       if(shadow(p,rows[i+1])||shadow(p,rows[i-1]))return;
-      if(!p.price || (!id(p) && (p.listingType==="auction" || p.kind==="current_bid" || p.serial))){out.push(p);return;}
+      if(!p.price || !id(p)){out.push(p);return;}
       var key=JSON.stringify([id(p),title(p),p.seller||"",p.serial||"",p.condition||"",p.currency,p.kind,p.listingType,p.price,p.shippingNum,p.shippingCurrency,p.bids,p.timeLeft]);
       if(!seen.has(key)){seen.set(key,true);out.push(p);}
     });
@@ -317,7 +326,12 @@
       if(c.archived||c.isTestCard||c.checklistAliasOf||hidden&&hidden.has(c.id)||String(c.year||c.product.slice(0,4))!==String(p.year)||String(c.copies)!=="1")return false;
       var variant=plateInfo(c.cardSet);
       if(!variant.plate||variant.color!==plate.color||no && num(c.cardNumber)!==no)return false;
-      if(/\b(?:proof|prototype)\b/i.test(c.cardSet))return false;
+      if(/\b(?:proof|prototype)\b/i.test(c.cardSet) || c.unresolvedPlate)return false;
+      var signed=/\b(?:autos?|au|autographs?|autographed|signed|signatures?)\b/i;
+      var unsigned=/\b(?:unsigned|non[ -]?auto|no auto)\b/i.test(title);
+      var signedCard=signed.test(c.cardSet) || c.isAuto==="Yes" || c.signature==="signed";
+      if(unsigned ? signedCard : signed.test(title) && !signedCard)return false;
+      if(c.product==="2021 Bowman Draft" && /\bchrome\b/.test(raw) && !/\bchrome\b/i.test(c.cardSet))return false;
       var product=words(c.product.replace(/^\d{4}\s+/,""));
       var exact=raw.includes(" "+product+" ");
       if(!exact && !(no && product==="topps chrome update" && raw.includes(" topps chrome ") && /^(usc\d+|ratb)$/.test(no)))return false;
@@ -336,7 +350,7 @@
     if(possible.length!==1)return review(possible.length?"Check the plate card number":"Check the plate set, number and colour");
     return {card:possible[0],score:100};
   }
-  var api = {ebayRows:ebayRows,plateInfo:plateInfo,plateMatch:plateMatch,norm:norm,subject:subject,cardSubjects:cardSubjects,sameSubjects:sameSubjects,subjects:subjects,parseTitle:parseTitle,match:match,candidates:candidates,parseListings:parseListings,tcdbImportStatus:tcdbImportStatus,sameListingEvidence:sameListingEvidence};
+  var api = {receiptPipe:receiptPipe,ebayRows:ebayRows,plateInfo:plateInfo,plateMatch:plateMatch,norm:norm,subject:subject,cardSubjects:cardSubjects,sameSubjects:sameSubjects,subjects:subjects,parseTitle:parseTitle,match:match,candidates:candidates,parseListings:parseListings,tcdbImportStatus:tcdbImportStatus,sameListingEvidence:sameListingEvidence};
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root) root.CollectionScanner = api;
 })(typeof window !== "undefined" ? window : typeof globalThis !== "undefined" ? globalThis : this);

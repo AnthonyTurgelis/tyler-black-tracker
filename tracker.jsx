@@ -596,9 +596,18 @@ const PRIMARY_STATUSES = ["not_owned", "in_transit", "owned"];
 function formatPrice(v) { if (!v) return ""; var n = v.replace(/[^0-9.]/g, ""); var parts = n.split("."); if (parts.length > 2) n = parts[0] + "." + parts.slice(1).join(""); if (parts.length === 2 && parts[1].length > 2) n = parts[0] + "." + parts[1].slice(0, 2); return n ? "$" + n : ""; }
 function displayPrice(v) { if (!v) return ""; var n = parseFloat(v.replace(/[^0-9.]/g, "")); return isNaN(n) ? v : "$" + n.toFixed(2); }
 const SYNC_DATA = {};
+// Only a verified snapshot for the current account can supply private card
+// states. An initial read or a failed refresh must never look like a sale.
+function checklistAccess(mode, auth, owner, key, snapshot, storage) {
+  if (mode !== "tb") return "other";
+  if (!auth?.isOwner()) return owner ? "loading" : "public";
+  if (owner && storage.ready && snapshot.ready && snapshot.key === key &&
+      snapshot.ownerId && snapshot.ownerId === auth.userId()) return "complete";
+  return storage.error && !storage.loading ? "error" : "loading";
+}
 function TylerBlackTracker() {
   const [loading, setLoading] = useState(true);
-  const [isOwner, setIsOwner] = useState(false);
+  const [isOwner, setIsOwner] = useState(() => !!window.trackerAuth?.isOwner());
   // WNBA Tempo mode subscription — fires re-render on modechange events from storage-shim
   var trackerMode = useTrackerMode();
   const copyStorageKey=window.CollectionProfile.prefix(trackerMode)+"-copy-inventory-v1";
@@ -664,10 +673,26 @@ function TylerBlackTracker() {
     var epoch = ++copyStateRef.current.epoch;
     copyStateRef.current.ready = false;
     setCopyStorage({ ready: false, loading: true, error: "" });
-    var result = window.trackerPrivateStore ? await window.trackerPrivateStore.load(copyStorageKey) : { ok: false, error: "Private storage is unavailable." };
-    if (epoch !== copyStateRef.current.epoch || (window.MODE || "tb")!==trackerMode) return;
-    if (!result.ok || !result.ownerId) { setCopyStorage({ ready: false, loading: false, error: result.error || "Your account could not be verified. Refresh your private inventory." }); return result; }
-    if (window.trackerAuth.userId && window.trackerAuth.userId() !== result.ownerId) return { ok: false, error: "Your session changed. Refresh your private inventory." };
+    var result, owner = window.trackerAuth.userId();
+    function currentRead() {
+      return epoch === copyStateRef.current.epoch && (window.MODE || "tb") === trackerMode && owner && owner === window.trackerAuth.userId();
+    }
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (!currentRead()) return;
+      try {
+        result = await window.trackerPrivateStore.load(copyStorageKey);
+      } catch (e) {
+        result = {ok:false, error:e.message || "Private storage is unavailable."};
+      }
+      if (!currentRead()) return;
+      if (result.ok || result.signedOut || attempt || trackerMode !== "tb") break;
+      await new Promise(resolve => setTimeout(resolve, 600));
+    }
+    if (!result.ok || result.ownerId !== owner) {
+      var error = result.error || "Your account could not be verified. Retry the inventory check.";
+      setCopyStorage({ ready:false, loading:false, error });
+      return {ok:false, error};
+    }
     var value = window.CopyInventory.normalizeState(result.value);
     copyStateRef.current = { inventory: value, revision: result.revision, ownerId: result.ownerId, ready: true, epoch: epoch, key:copyStorageKey };
     setCopyInventory(value);
@@ -684,7 +709,9 @@ function TylerBlackTracker() {
       clearPrivateInventory();
       scannerStateRef.current = null;
       setActiveTab(function(tab) { return ["copies", "comc_scanner", "collection"].includes(tab) ? "summary" : tab; });
-      if (event.detail.isOwner) refreshCopyInventory();
+      // Sign-in triggers the effect below. A switch between two signed-in
+      // accounts needs an explicit read because the boolean stays true.
+      if (event.detail.isOwner && isOwner) refreshCopyInventory();
     }
     window.addEventListener("authchange", authChanged);
     if (isOwner) refreshCopyInventory(); else clearPrivateInventory();
@@ -1548,10 +1575,11 @@ function TylerBlackTracker() {
       return next;
     });
   }, [saveStatuses, pushUndo, logChange, persistField, trackerMode, statuses, cardDetails, quickSaveHand, saveCopyInventory]);
+  const access = checklistAccess(trackerMode, window.trackerAuth, isOwner, copyStorageKey, copyStateRef.current, copyStorage);
   const copySummaries = useMemo(function() {
-    if (!isOwner || !copyStorage.ready || copyStateRef.current.key!==copyStorageKey) return null;
+    if (!isOwner || !copyStorage.ready || copyStateRef.current.key!==copyStorageKey || (trackerMode === "tb" && access !== "complete")) return null;
     return window.CopyInventory.summarizeCards(copyInventory,ALL_CARDS,statuses,cardDetails);
-  }, [copyInventory, statuses, cardDetails, isOwner, trackerMode, customEditVer,copyStorage.ready,copyStorageKey]);
+  }, [copyInventory, statuses, cardDetails, isOwner, trackerMode, customEditVer,copyStorage.ready,copyStorageKey,access]);
   // Legacy status consumers receive a dominant status; shared views use the
   // independent copy summary flags so mixed cards remain in both filters.
   const summaryStatuses = useMemo(function() {
@@ -1838,6 +1866,16 @@ function TylerBlackTracker() {
     }
   }
   if (loading) return <div className="h-screen bg-gray-950 text-white flex items-center justify-center"><div className="text-lg font-light tracking-wide text-gray-400">Loading collection...</div></div>;
+  // Keep the editor mounted on a write conflict so unsaved changes survive.
+  // All other owner views, including the scanner, wait for BOTH data sources.
+  const waitingForCopies = access === "loading" || access === "error";
+  const inventoryNotice = waitingForCopies && <div role="status" className="p-3 text-sm text-amber-200">
+    {access === "error" ? "Couldn’t verify the copy inventory. " + copyStorage.error : "Checking owned and in-transit copies…"}
+    <button type="button" className="ml-3 underline" onClick={refreshCopyInventory}>{access === "error" ? "Retry" : "Restart check"}</button>
+  </div>;
+  if (waitingForCopies && !(isOwner && ["copies","gallery","receipts","autographs"].includes(activeTab) && copyStateRef.current.ownerId === window.trackerAuth.userId() && copyStateRef.current.ownerId)) {
+    return <div data-tracker-ready="true" className="h-screen bg-gray-950 flex items-center justify-center">{inventoryNotice}</div>;
+  }
   const pct = stats.total ? (stats.owned / stats.total * 100).toFixed(1) : 0;
   const pctWithTransit = stats.total ? (stats.acquired / stats.total * 100).toFixed(1) : 0;
   function openChecklistStatus(status, printRun = "all") {
@@ -1891,6 +1929,8 @@ function TylerBlackTracker() {
           <span className="font-black tracking-tight whitespace-nowrap" style={{color: trackerMode === "wnba" ? "#a855f7" : "#FFC52F", fontSize:"clamp(13px,1.8vw,18px)"}}>{collectionTitle.toUpperCase()}</span>
           {trackerMode === "wnba" && window.Tempo2026 && <details className="relative text-[10px] text-purple-300"><summary className="cursor-pointer whitespace-nowrap" title="Checklist source coverage">Coverage</summary><div className="absolute left-0 top-5 w-72 max-w-[85vw] p-2 rounded border border-purple-800 bg-slate-950 text-slate-300 z-50">{window.TEMPO_CATALOG_COVERAGE_NOTE || window.Tempo2026.coverageNote}</div></details>}
           {trackerMode !== "tb" && <span className="text-gray-500 text-[9px]" title="Totals across the full collection">Overall</span>}
+          {access === "public" && <span className="text-amber-300 text-xs font-semibold">Public checklist only · Sign in for full totals</span>}
+          {waitingForCopies ? inventoryNotice : <>
           <div className="flex-1 rounded-full h-1.5 overflow-hidden min-w-8 max-w-24" style={{background:"#1a2d4a"}}>
             <div className="h-full flex">
               <button
@@ -1921,7 +1961,7 @@ function TylerBlackTracker() {
           </div>
           <button type="button" data-checklist-acquired onClick={() => openChecklistStatus("acquired")}
             className="whitespace-nowrap rounded px-1 text-emerald-300 hover:bg-gray-800/50" style={{fontSize:"clamp(10px,1.1vw,12px)"}}
-            title="View unique checklist cards owned or in transit">
+            title={stats.owned+" owned + "+stats.inTransit+" in transit − "+(stats.owned+stats.inTransit-stats.acquired)+" in both. Each checklist variant counts once."}>
             Owned + In Transit <strong className="tabular-nums">{stats.acquired}/{stats.total}</strong> <span className="text-gray-400">({pctWithTransit}%)</span>
           </button>
           <span style={{color:"#2a3f5f"}}>|</span>
@@ -1958,6 +1998,7 @@ function TylerBlackTracker() {
               <span className="font-bold" style={{color:"#7dd87d"}}>{window.TrackerMarket.formatTotals(stats.recordedCosts)}</span><span style={{color:"#7a8ba8"}} className="ml-0.5">recorded costs</span>
             </span>
           </>)}
+          </>}
           <span style={{color:"#2a3f5f"}}>|</span>
           <div className="flex items-center gap-1 flex-shrink-0">
             {undoLen > 0 && (
@@ -5133,12 +5174,19 @@ function COMCScannerPanel(props) {
 
   function parseEbayTitle(title) {
     if (multiSubject) return window.CollectionScanner.parseTitle(title, {cards:cards,roster:scanRoster,source:"eBay"});
+    // Normalise punctuation for parsing only. Keep the original listing title.
+    var originalTitle = title;
+    title=title.replace(/[‐‑‒–—]/g,"-").replace(/#\s+(?=[a-z0-9])/ig,"#")
+      .replace(/\b(?:0?4\/30\/(?:20)?24|2024-04-30)\b/g," ");
     var tl = title.toLowerCase();
     var ym = title.replace(/\/\s*\d+\b/g," ").match(/\b(20[12]\d)\b/);
     var year = ym ? ym[1] : "";
     var cardNo = "";
     // Strip "Serial #NN" first so it doesn't confuse card number patterns
-    var titleForCN = title.replace(/#?\b(?:\d+|one)\s*(?:\/|of)\s*(?:\d+|one)\b/ig," ").replace(/Serial\s*#?\d+/ig, "SERIAL_STRIPPED");
+    // #74 /50 is a card and a run. 09/49 is a serial. The numeric
+    // suffix in BDC-200/99 also belongs to the card number.
+    var numbering=title.replace(/(\b[a-z][a-z0-9]*-\d+|#\d+\s+)(?=\s*\/\s*\d)/ig,"$1 #");
+    var titleForCN = numbering.replace(/#?\b(?:\d+|one)\s*(?:\/|of)\s*(?:\d+|one)\b/ig," ").replace(/Serial\s*#?\d+/ig, "SERIAL_STRIPPED");
     // Pattern 1: #USC174, #BD-200, #BDC-200, #US150, #PDP33, #II-25 (letter+digit combos)
     var cnm = titleForCN.match(/#([A-Za-z][A-Za-z0-9]*-?[A-Za-z0-9]*\d+[A-Za-z]*(?:-[A-Za-z0-9]+)?)/i);
     if (cnm) cardNo = cnm[1];
@@ -5169,9 +5217,9 @@ function COMCScannerPanel(props) {
       if(extraNo)cardNo=extraNo[1].toUpperCase();
     }
     var serial = "", printRun = "";
-    var snm = title.match(/\b(\d+)\s*\/\s*(\d+)\b/);
+    var snm = numbering.match(/\b(\d+)\s*\/\s*(\d+)\b/);
     if (snm) { serial = snm[1]; printRun = snm[2]; }
-    else { var prm = title.match(/\/(\d+)(?:\s|$|[^0-9])/); if (prm) printRun = prm[1]; }
+    else { var prm = title.match(/\/\s*(\d+)(?:\s|$|[^0-9])/); if (prm) printRun = prm[1]; }
     if (!printRun && /\b(?:one|1)[\s-]*of[\s-]*(?:one|1)\b/i.test(title)) {serial="1";printRun="1";}
     var graded = "";
     var gm = title.match(/\b(PSA|BGS|SGC|CGC|HGA|CSG|GMA?)\s*(\d+\.?\d*)/i);
@@ -5193,7 +5241,7 @@ function COMCScannerPanel(props) {
       year: year, product: product, variant: "",
       cardNo: cardNo, cardNoClean: cardNo.replace(/\.\d+$/, ""),
       serial: serial, printRun: printRun, graded: graded, isAuto: isAuto,
-      rawSet: title, description: "Tyler Black", seller: "eBay", source: "eBay"
+      rawSet: originalTitle, description: "Tyler Black", seller: "eBay", source: "eBay"
     };
   }
 
@@ -5270,7 +5318,6 @@ function COMCScannerPanel(props) {
         }
         if (/^Located in/.test(jl)) break;
       }
-      if (!price) continue;
       var parsed = parseEbayTitle(title);
       parsed.price = price;
       parsed.rawPrice = rawPrice;
@@ -5290,16 +5337,9 @@ function COMCScannerPanel(props) {
       parsed.listingType = listingType || "bin";
       parsed.bids = bids;
       parsed.binPrice = binPrice;
-      // Safety: if price is $0.99 and no explicit listing type detected, likely an auction
-      if (!listingType && parseFloat(price) <= 0.99) {
-        parsed.listingType = "auction";
-        parsed.bids = "?";
-      }
-      // Safety: if price is $0.99 and no explicit listing type detected, likely an auction
-      if (!listingType && parseFloat(price) <= 0.99) {
-        parsed.listingType = "auction";
-        parsed.bids = "?";
-      }
+      // The price alone says nothing about bidding.
+      parsed.recordType = "listing";
+      parsed.kind = parsed.listingType === "auction" ? "current_bid" : "asking";
       listings.push(parsed);
     }
     return listings;
@@ -5310,7 +5350,7 @@ function COMCScannerPanel(props) {
       // A missing eBay accessibility label does not make a listing a receipt.
       // Actual receipts use the shared parser, even when they contain that label.
       var receipt = /(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(text) ||
-        /^[^\n|]+\|[^\n|]+\|[^\n|]+/m.test(text);
+        window.CollectionScanner.receiptPipe(text);
       if (!receipt && /Opens in a new window or tab/i.test(text)) {
         var legacy = parseEbaySearchResults(text);
         if (legacy.length) return legacy;
@@ -5323,7 +5363,7 @@ function COMCScannerPanel(props) {
         return Object.assign({}, p, {
           year: identity.year || p.year, product: identity.product || p.product,
           cardNo: identity.cardNo || p.cardNo, cardNoClean: identity.cardNoClean || p.cardNoClean,
-          serial: identity.serial || p.serial, printRun: identity.printRun || p.printRun,
+          serial: identity.serial, printRun: identity.printRun,
           graded: identity.graded || p.graded, isAuto: identity.isAuto || p.isAuto
         });
       });
@@ -5332,7 +5372,7 @@ function COMCScannerPanel(props) {
     var input=String(text||"").replace(/\u00a0/g," ").replace(/\r\n?/g,"\n");
     // Preserve purchase rows. Search pages may include an image title, a
     // second text title, both inline and separate accessibility labels.
-    var receipt=/(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(input) || /^[^\n|]+\|[^\n|]+\|[^\n|]+/m.test(input);
+    var receipt=/(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(input) || window.CollectionScanner.receiptPipe(input);
     if(!receipt){
       input=input.replace(/(?:^|\n)\s*(?:Inspired by your (?:activity|recent views)|Pick up where you left off|Related Searches|Recommended for you|You (?:may|might) also like|Popular in your interests)\s*(?:\n|$)[\s\S]*/i,"");
       var lines=input.split("\n"), last="";
@@ -6304,6 +6344,11 @@ function COMCScannerPanel(props) {
     delete p.matchReview;
     function review(reason){p.matchReview=reason;return null;}
     if (/\b(?:lots?|bundle|reprint|replica|facsimile|custom|digital|pick your|you pick|choose your|set builder|break spots?)\b/i.test(title)) return review("Check listing type");
+    if (/\b(?:\d+\s*cards\b|\d+\s*x\b|x\d+|multi[\s-]*card|pair|duo|rookie\s*(?:&|and|\+)\s*rookie debut)\b/i.test(title.replace(/\b20\d\d\b/g,"").replace(/\b(?:1|one)\s+card\b/ig," "))) return review("Check listing quantity");
+    var numbers = new Set((title.match(/\b(?:US(?:CS?)?-?\d{2,4}|BDC?-?200)\b/ig)||[]).map(number));
+    if(numbers.size>1)return review("Multiple card numbers");
+    var debut=/\b(?:rookie|mlb|rc)\s+debut\b/i.test(title), printed=number(p.cardNo||p.cardNoClean);
+    if(debut && p.year==="2024" && /^(?:us144|usc174|uscs144)$/.test(printed))return review("Debut conflicts with the card number");
     if (p.serial && p.printRun && (+p.serial<1 || +p.serial>+p.printRun)) return review("Check serial number");
     var plate=window.CollectionScanner.plateMatch(p,cards,HIDDEN_DUPES);
     if(plate!==undefined)return plate;
@@ -6317,7 +6362,7 @@ function COMCScannerPanel(props) {
         .replace(/\bbowman['’]s\b/g,"bowmans").replace(/\btopps tier\s*1\b/g,"topps tier one")
         .replace(/\bcosmic chrome\b/g,"chrome cosmic").replace(/\bbowman chrome draft\b/g,"bowman draft chrome")
         .replace(/\bray[\s-]*wave\b/g,"raywave").replace(/\bx[\s-]*fractors?\b/g,"xfractor")
-        .replace(/\blava[\s-]*lamp\b/g,"lavalamp").replace(/\bmini[\s-]*diamond\b/g,"minidiamond")
+        .replace(/\blava[\s-]*lamp\b/g,"lavalamp").replace(/\bmini[\s-]*diamonds?\b/g,"minidiamond")
         .replace(/\b(?:autographs?|autos?|au|signatures?|signed)\b/g,"auto")
         .replace(/\b(?:refractors?|ref)\b/g,"refractor").replace(/\bvariations\b/g,"variation")
         .replace(/\bplates\b/g,"plate").replace(/\b(?:patch(?:es)?|jerseys?|relics?|swatches?|threads?)\b/g,"swatch")
@@ -6330,17 +6375,28 @@ function COMCScannerPanel(props) {
     var isProof = /\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title.replace(/\b(?:artist|press|photographer['’]?s) proof\b/ig,""));
     var explicitOne=/\b(?:superfractor|foilfractor|printing plate)\b/.test(raw);
     if(explicitOne && p.printRun && +p.printRun!==1) return review("Conflicting print run");
+    var cardNo = number(p.cardNo || p.cardNoClean), run = String(p.printRun || (explicitOne?"1":""));
+    // A stated debut can identify the number. Missing "debut" cannot.
+    if (!cardNo && debut && p.year==="2024" && !/\b(?:sapphire|auto|swatch)\b/.test(raw)) {
+      if(contains(raw,"topps chrome update")) cardNo="usc124";
+      else if(contains(raw,"topps update") && !contains(raw,"chrome")) cardNo="us150";
+    }
     var available = cards.filter(function(c){
       return !c.archived && !c.isTestCard && !c.checklistAliasOf && !(typeof HIDDEN_DUPES !== "undefined" && HIDDEN_DUPES.has(c.id)) &&
-        cardYear(c) === String(p.year) && !!window.CardCatalog.isProof(c) === isProof &&
+        cardYear(c) === String(p.year) && (!cardNo || number(c.cardNumber)===cardNo) && !!window.CardCatalog.isProof(c) === isProof &&
         !window.CollectionScanner.plateInfo(c.cardSet).plate && (!isProof || window.CardCatalog.getInfo(c).verification!=="unverified");
     });
-    var cardNo = number(p.cardNo || p.cardNoClean), run = String(p.printRun || (explicitOne?"1":""));
-    if (cardNo) available = available.filter(function(c){return number(c.cardNumber)===cardNo;});
+
     if (!available.length) return isProof ? review("Verify proof finish and signature") : null;
     var productRank = available.map(function(c){
       var product = words(c.product.replace(/^\d{4}\s+/,""));
-      return {card:c,product:product,rank:contains(raw,product)?100+product.length:(words(p.product)===product?70:0)};
+      var alias="";
+      if(product==="topps chrome update" && /^usc(?:124|174)$/.test(cardNo) && !/\b(?:sapphire|cosmic|bowman|finest|archives|heritage|gilded|stadium|platinum)\b/.test(raw)){
+        if(contains(raw,"topps chrome"))alias="topps chrome";
+        else if(contains(raw,"chrome update"))alias="chrome update";
+      }
+      if(product==="topps update" && /^us(?:144|150|138)$/.test(cardNo) && contains(raw,"update") && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic)\b/.test(raw))alias="update";
+      return {card:c,product:contains(raw,product)?product:alias||product,rank:contains(raw,product)?100+product.length:(alias?85:words(p.product)===product?70:0)};
     });
     var highest = Math.max.apply(null,productRank.map(function(c){return c.rank;}));
     if (!highest) {
@@ -6357,14 +6413,16 @@ function COMCScannerPanel(props) {
       pool=sameRun;
     }
     // The player's surname is not evidence for a Black parallel.
-    var marker = /^(?:gold|silver|black|white|red|blue|green|purple|orange|pink|aqua|yellow|magenta|cyan|teal|bronze|platinum|rose|carolina|holo|foil|foilboard|rainbow|sandglitter|diamante|crackle|wood|canvas|camo|refractor|xfractor|prism|prizm|mojo|raywave|wave|lavalamp|minidiamond|speckle|shimmer|sparkle|negative|sepia|variation|mirror|auto|swatch|plate|printing|superfractor|foilfractor|frozenfractor|sapphire|chrome|proof|crystal|laser|diecut|image|independence|vintage|stock|border|zebra|tiger|nebula|cosmic|atomic|golden|blackout|holographic|logo|cherry|blossom|sunburst|halloween|holiday|fractal|galactic|cubic|groove|impact|glitter|clear|glossy|acetate|satin|cracked|ice|anniversary|camouflage|embers|members|vintage|tinsel|confetti|stars|relic|printingplate|imagevariation|vapor|ghosts|cats|witches|bats|mummies|pulsar)$/;
+    var marker = /^(?:gold|silver|black|white|red|blue|green|purple|orange|pink|aqua|yellow|magenta|cyan|teal|bronze|platinum|rose|carolina|holo|foil|foilboard|rainbow|sandglitter|diamante|crackle|wood|canvas|camo|refractor|xfractor|prism|prizm|mojo|raywave|wave|lavalamp|minidiamond|speckle|shimmer|sparkle|negative|sepia|variation|mirror|auto|swatch|plate|printing|superfractor|foilfractor|frozenfractor|sapphire|chrome|proof|crystal|laser|diecut|image|independence|vintage|stock|border|zebra|tiger|nebula|cosmic|atomic|golden|blackout|holographic|logo|cherry|blossom|sunburst|halloween|holiday|fractal|galactic|cubic|groove|impact|glitter|clear|glossy|acetate|satin|cracked|ice|anniversary|camouflage|embers|members|vintage|tinsel|confetti|stars|relic|printingplate|imagevariation|vapor|ghosts|cats|witches|bats|mummies|pulsar|pumpkin|hyper|logofractor|skeleton|hologram|spider|bunny|flowers)$/;
     var noise = /^(?:base|rc|rookie|rookies|card|cards|prospect|prospects|draft|pick|picks|brewers|milwaukee|mlb|baseball|topps|panini|leaf|series|1st|first|edition|the|of|and|sp|ssp|sn|nm|mint|psa|bgs|sgc|free|shipping|delivery|numbered)$/;
     var ranked = pool.map(function(entry){
       var c=entry.card, rest=(" "+raw+" ").replace(" "+entry.product+" "," ").trim();
       var n=words(c.cardNumber); if(n) rest=(" "+rest+" ").replace(" "+n+" "," ").trim();
       var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base"), variantWords=new Set(variant.split(" "));
+      if(entry.product==="topps pristine" && titleWords.has("auto")) titleWords.add("pristine");
       var stated=Array.from(titleWords).filter(function(w){return marker.test(w);});
       var contrad=stated.some(function(w){return !variantWords.has(w);});
+      if(/\b(?:mini|short print|sp|ssp|image variation|photo variation|variation|parallel|error|negative)\b/.test(rest) && !run && !stated.length && !/\b(?:mini|short print|sp|ssp|variation|negative)\b/.test(variant))contrad=true;
       if((variant==="base" || !variant) && (/\b(?:sp|ssp|parallel|error|short print|colored|coloured|foil|rainbow)\b/.test(rest) || /\b\w+(?:foil|fractor|glitter)\b/.test(rest)))contrad=true;
       if(isProof && window.CardCatalog.getInfo(c).signature!== (/\bunsigned\b/i.test(title)?"unsigned":/\b(?:auto|autographed|signed|autograph)\b/i.test(title)?"signed":"unknown"))contrad=true;
       var required=Array.from(variantWords).filter(function(w){return w && !noise.test(w) && !/^\d+$/.test(w);});
@@ -6389,7 +6447,11 @@ function COMCScannerPanel(props) {
       var best=full.filter(function(r){return r.specificity===specificity;});
       if(best.length===1) selected=best[0];
     }
-    if(!selected && plausible.length===1 && run && run!=="1" && !isProof && !plausible[0].contrad) selected=plausible[0];
+    if(!selected && plausible.length===1 && run && run!=="1" && !isProof && !plausible[0].contrad) {
+      // A serial alone must never promote an unmentioned autograph or image variation.
+      var inferred=words(plausible[0].card.cardSet);
+      if(!["auto","variation","swatch"].some(function(w){return contains(inferred,w)&&!contains(raw,w);}))selected=plausible[0];
+    }
     if(selected && (run==="1" || String(selected.card.copies)==="1" || isProof)) {
       if(selected.full && selected.specificity>0 && (cardNo || new Set(allForSet.map(function(r){return number(r.card.cardNumber);})).size===1) &&
         (isProof || explicitOne || run==="1" && /\b(?:black|platinum|magenta|red|gold|white|yellow|blue|purple|green|orange|aqua|rose|holo|foil|rainbow|sapphire|bronz[e]?|vinyl|fractor|superfractor|foilfractor|first card|earth|fire|galaxy|water|sky|ivory|mlb|inception|ruby|wood|holiday|logo)\b/.test(raw)))
@@ -6828,7 +6890,7 @@ function COMCScannerPanel(props) {
     if (/^\s*(?:\d+\s+bids?\b|Order (?:number|total)\s*[:\t]|Time placed\s*[:\t])/im.test(text) && /\btyler\s+black\b/i.test(text)) return "ebay";
     if (/Opens in a new window or tab|\bebay\.[a-z.]+\/|^\s*(?:Buy It Now|or Best Offer|Current bid\s*:)/im.test(text)) return "ebay";
     // eBay purchase history (title|price|date format)
-    if (/^[^\n|]+\|[^\n|]+\|[^\n|]+/m.test(text) && /\d+\.\d{2}/.test(text)) return "ebay";
+    if (window.CollectionScanner.receiptPipe(text) && /\d+\.\d{2}/.test(text)) return "ebay";
     // SportLots: lines starting with #cardno followed by player name
     if (/^#[A-Z0-9][-A-Z0-9.]*\s+/mi.test(text) && (text.toLowerCase().indexOf("sportlots") !== -1 || /^#\S+\s+tyler\s*black/mi.test(text) || text.indexOf("Low Price") !== -1 || text.indexOf("Total Quantity") !== -1)) return "sportlots";
     // Whatnot: "Ships from" + price patterns like "US$X.XX" on standalone lines
@@ -6930,6 +6992,13 @@ function COMCScannerPanel(props) {
     catch (error) { setImportMessage("Listings scanned; price history could not be saved: " + (error && error.message || String(error))); }
   }
 
+  function scanState(card) {
+    return collectionCardState(card.id,statuses,cardDetails,props.copySummaries,card.checklistAliasIds);
+  }
+  function scanStatus(card) {
+    var s=scanState(card);
+    return s.owned ? "owned" : s.inTransit ? "in_transit" : "not_owned";
+  }
   function finishScan(rows) {
     setParsed(rows);
     setApplied({}); setExpanded({}); setAddingIdx(null); setSeenDrops({});
@@ -6942,13 +7011,39 @@ function COMCScannerPanel(props) {
     }
     // Keep the preferred Need view when it has results; otherwise expose the
     // rows instead of showing an apparently empty scanner.
-    if (shopFilter === "need" && !rows.some(function(r) {
+    var hasNeed=rows.some(function(r) {
       if (ebayBlocked[(r.parsed.rawSet||"").trim()])return false;
       if (!r.match || r.match.score < 90 || r.match.variantMismatch) return false;
-      var state = collectionCardState(r.match.card.id,statuses,cardDetails,props.copySummaries,r.match.card.checklistAliasIds);
-      return !state.owned && !state.inTransit;
-    })) setShopFilter("all");
+      return scanStatus(r.match.card)==="not_owned";
+    });
+    setShopFilter(hasNeed?"need":"all");
     setShowInput(false);
+  }
+
+  function runEbayScan(input, recheck) {
+    var rows = parseEbayClipboard(input).map(function(p) {
+      return {parsed:p, match:matchToCards(p), raw:p.rawSet};
+    });
+    var receipts = rows.some(function(r){return r.parsed.recordType === "purchase" || r.parsed.kind === "purchase";});
+    if (recheck) {
+      // Re-evaluate the saved text with today's catalogue and inventory.
+      // No market observations, purchases or clipboard changes on replay.
+      if (receipts) {setImportMessage("Use the receipt importer for purchases.");return;}
+      setRawInput(input);
+      setMode("ebay");
+      if (rows.length) setImportMessage("Rechecked against current inventory. No changes saved.");
+    } else if (rows.length) {
+      if (pricingEnabled && !receipts) {
+        var batch = loadPriceHistory();
+        rows.forEach(function(r) {
+          if (r.match && r.match.score >= 90 && !r.match.variantMismatch && r.parsed.price) recordPrice(r.match.card.id,r.parsed.price,"eBay",r.parsed.rawSet,batch,r.parsed);
+        });
+        saveScanHistory(batch);
+      }
+      // Never persist a receipt. A failed scan leaves the last successful search available.
+      if (!receipts) try {localStorage.setItem(tbk("last-ebay-paste-v1"),input);} catch(e) {}
+    }
+    finishScan(rows);
   }
 
   function runScanner() {
@@ -7056,22 +7151,7 @@ function COMCScannerPanel(props) {
       });
       finishScan(results);
     } else if (effectiveMode === "ebay") {
-      var ebayListings = parseEbayClipboard(rawInput);
-      var dedupedListings = ebayListings;
-      var results2 = dedupedListings.map(function(p) {
-        return { parsed:p, match:matchToCards(p), raw:p.rawSet };
-      });
-      // Never cache private receipt text or record a purchase in market history.
-      var publicOnly = results2.length > 0 && results2.every(function(r){return r.parsed.recordType !== "purchase" && r.parsed.kind !== "purchase";});
-      if (pricingEnabled && publicOnly) {
-        var ebayBatchPH = loadPriceHistory();
-        results2.forEach(function(r) {
-          if (r.match && r.match.score >= 90 && !r.match.variantMismatch && r.parsed.price) recordPrice(r.match.card.id,r.parsed.price,"eBay",r.parsed.rawSet,ebayBatchPH,r.parsed);
-        });
-        saveScanHistory(ebayBatchPH);
-      }
-      finishScan(results2);
-      try { if (publicOnly) localStorage.setItem(tbk("last-ebay-paste-v1"),rawInput); else localStorage.removeItem(tbk("last-ebay-paste-v1")); } catch(e) {}
+      runEbayScan(rawInput, false);
     } else if (effectiveMode === "sportlots") {
       var slItems = parseSportLotsText(rawInput);
       var slResults = slItems.map(function(p) {
@@ -7198,6 +7278,10 @@ function COMCScannerPanel(props) {
     }
     // Existing in-hand markings survive a repeat purchase import. A public
     // listing never supplies a personal paid price, receipt date or serial.
+    if (window.MODE==="tb" && scanState(card).acquired) {
+      setImportMessage("Already tracked. Use Copies for an additional copy or a change of location.");
+      return false;
+    }
     if (setCardStatus(card.id, requestedStatus) === false) return false;
     if (requestedStatus === "owned") updateCardDetail(card.id, "inHandConfirmedAt", new Date().toISOString());
     setApplied(function(prev) { return Object.assign({}, prev, {[idx]: true}); });
@@ -7219,21 +7303,22 @@ function COMCScannerPanel(props) {
     } finally { setImportBusy(false); }
   }
 
-  var highConf = parsed.filter(function(r) { return r.match && r.match.score >= 85; });
+  var highConf = parsed.filter(function(r) { return r.match && r.match.score >= 90 && !r.match.variantMismatch; });
   var highConfPurchases = highConf.filter(function(r) { return r.parsed.recordType === "purchase"; });
-  var lowConf = parsed.filter(function(r) { return r.match && r.match.score > 0 && r.match.score < 85; });
+  var lowConf = parsed.filter(function(r) { return r.match && (r.match.score < 90 || r.match.variantMismatch); });
   var noMatch = parsed.filter(function(r) { return !r.match; });
 
   // Shop mode: categorize by ownership status
   // Score >= 90 = exact/near-exact variant match; < 90 = not in our DB
   // Use the same evidence gate for the filter, badge, action and count.
   var shopVisible=parsed.filter(function(r){return !ebayBlocked[(r.parsed.rawSet||"").trim()];});
-  var shopNeed=[],shopOwn=[],shopTransit=[],shopNoMatch=[],shopReview=[];
+  var shopNeed=[],shopOwn=[],shopTransit=[],shopNoMatch=[],shopReview=[],shopBoth=0;
   shopVisible.forEach(function(r){
     if(!r.match || r.match.score<90 || r.match.variantMismatch){
       (r.match || r.parsed.matchReview ? shopReview : shopNoMatch).push(r);return;
     }
     var c=r.match.card,state=collectionCardState(c.id,statuses,cardDetails,props.copySummaries,c.checklistAliasIds);
+    if(state.owned && state.inTransit)shopBoth++;
     if(state.owned)shopOwn.push(r);
     if(state.inTransit)shopTransit.push(r);
     if(!state.owned&&!state.inTransit)shopNeed.push(r);
@@ -7358,7 +7443,16 @@ function COMCScannerPanel(props) {
           <React.Fragment>
           <div className="flex gap-1 mb-1 flex-wrap">
             <button onClick={function(){ navigator.clipboard.readText().then(function(txt) { setRawInput(txt); setParsed([]); setApplied({}); }).catch(function() { alert("Clipboard access denied. Please paste manually with Ctrl+V."); }); }} className={"text-[9px] px-2 py-0.5 rounded border " + (mode === "ebay" ? "bg-yellow-900/40 border-yellow-600 text-yellow-300 hover:bg-yellow-800/40" : mode === "130pt" ? "bg-teal-900/40 border-teal-600 text-teal-300 hover:bg-teal-800/40" : mode === "sportlots" ? "bg-blue-900/40 border-blue-600 text-blue-300 hover:bg-blue-800/40" : mode === "whatnot" ? "bg-violet-900/40 border-violet-600 text-violet-300 hover:bg-violet-800/40" : "bg-gray-700 border-gray-500 text-gray-300 hover:bg-gray-600")} title="Read clipboard and paste into textarea">{"\uD83D\uDCCB"} Paste</button>
-            {(function(){ var keys = [{k:tbk("last-ebay-paste-v1"),l:"eBay",c:"text-yellow-400"},{k:tbk("last-comc-paste-v1"),l:"COMC",c:"text-green-400"},{k:tbk("last-sportlots-paste-v1"),l:"SL",c:"text-blue-400"},{k:tbk("last-whatnot-paste-v1"),l:"WN",c:"text-violet-400"},{k:tbk("last-130pt-paste-v1"),l:"130pt",c:"text-teal-400"}]; return keys.map(function(item) { try { if (!localStorage.getItem(item.k)) return null; } catch(e) { return null; } return React.createElement("button", { key: item.k, onClick: function(){ try { var saved = localStorage.getItem(item.k); if (saved) { setRawInput(saved); setParsed([]); setApplied({}); } } catch(e) {} }, className: "text-[9px] px-1.5 py-0.5 bg-gray-800 border border-gray-600 rounded hover:bg-gray-700 " + item.c, title: "Reload last " + item.l + " paste" }, item.l); }); })()}
+            {window.MODE==="tb" && (mode==="auto" || mode==="ebay") && !rawInput.trim() && (function(){
+              try {
+                var last=localStorage.getItem(tbk("last-ebay-paste-v1"));
+                if(!last)return null;
+                return <button className="text-[10px] px-2 py-0.5 rounded border border-cyan-700 text-cyan-200 hover:bg-cyan-900" onClick={()=>{
+                  try {runEbayScan(last,true);} catch(error){setImportMessage("Couldn’t recheck this scan. "+error.message);}
+                }}>Recheck last eBay scan</button>;
+              } catch(e) {return null;}
+            })()}
+            {(function(){ var keys = [{k:tbk("last-ebay-paste-v1"),l:"eBay",c:"text-yellow-400"},{k:tbk("last-comc-paste-v1"),l:"COMC",c:"text-green-400"},{k:tbk("last-sportlots-paste-v1"),l:"SL",c:"text-blue-400"},{k:tbk("last-whatnot-paste-v1"),l:"WN",c:"text-violet-400"},{k:tbk("last-130pt-paste-v1"),l:"130pt",c:"text-teal-400"}]; return keys.map(function(item) { try { if (!localStorage.getItem(item.k)) return null; } catch(e) { return null; } if(item.l==="eBay" && window.MODE==="tb" && (mode==="auto" || mode==="ebay") && !rawInput.trim()) return null; return React.createElement("button", { key: item.k, onClick: function(){ try { var saved = localStorage.getItem(item.k); if (saved) { setRawInput(saved); setParsed([]); setApplied({}); } } catch(e) {} }, className: "text-[9px] px-1.5 py-0.5 bg-gray-800 border border-gray-600 rounded hover:bg-gray-700 " + item.c, title: "Reload last " + item.l + " paste" }, item.l); }); })()}
           </div>
           <div className="relative">
             <textarea value={rawInput} onChange={function(e){setRawInput(e.target.value); setParsed([]); setApplied({});}} className={"w-full bg-gray-900 text-gray-200 text-xs font-mono p-2 pr-7 rounded border focus:outline-none " + (mode === "ebay" ? "border-yellow-600 focus:border-yellow-400" : mode === "130pt" ? "border-teal-700 focus:border-teal-400" : mode === "sportlots" ? "border-blue-600 focus:border-blue-400" : mode === "whatnot" ? "border-violet-600 focus:border-violet-400" : mode === "shop" ? "border-green-700 focus:border-green-400" : mode === "tcdb" ? "border-cyan-600 focus:border-cyan-400" : "border-gray-600 focus:border-orange-400")} style={{height: parsed.length > 0 ? "80px" : "120px"}} placeholder={mode === "tcdb" ? "Paste from TCDB collection page:\n\n1. Go to your TCDB collection\n2. Filter by Have, Want, or In-Transit\n3. Ctrl+A to select all, Ctrl+C to copy\n4. Paste here and hit Scan\n\nAuto-detects which list (Have/Want/In-Transit) you copied from." : "Paste from any source \u2014 auto-detected:\n\u2022 eBay search results (Ctrl+A, Ctrl+C)\n\u2022 COMC marketplace listings\n\u2022 130point.com sold/for-sale results\n\u2022 SportLots player page\n\u2022 Whatnot search results\n\u2022 TCDB collection page (Have/Want/In-Transit)\n\nOr use tabs above to force a specific mode."} />
@@ -7383,12 +7477,12 @@ function COMCScannerPanel(props) {
           var r = parsed[ci];
           var matched = r.match && r.match.score >= 85;
           var card = matched ? r.match.card : null;
-          var trackerStatus = card ? (statuses[card.id] || "not_owned") : null;
+          var trackerStatus = card ? scanStatus(card) : null;
           var tcdbSays = tcdbDetectedStatus;
           var isMismatch = false;
           if (matched && tcdbSays !== "all" && tcdbSays !== "unknown") {
             if (tcdbSays === "owned" && trackerStatus !== "owned") isMismatch = true;
-            if (tcdbSays === "in_transit" && trackerStatus !== "in_transit") isMismatch = true;
+            if (tcdbSays === "in_transit" && !scanState(card).inTransit) isMismatch = true;
             if (tcdbSays === "not_owned" && trackerStatus !== "not_owned") isMismatch = true;
           }
           compRows.push({ idx: ci, r: r, card: card, matched: matched, trackerStatus: trackerStatus, tcdbSays: tcdbSays, isMismatch: isMismatch });
@@ -7515,6 +7609,7 @@ function COMCScannerPanel(props) {
                 {"Asgn (" + total + ")"}
               </button>
             ) : null; })()}
+            {shopBoth>0 && <span className="text-[10px] text-gray-400" title="These listings appear in Owned and In Transit and count once in All.">{shopBoth} in both</span>}
             {shopVisible.length<parsed.length && <span className="text-[10px] text-gray-400">{parsed.length-shopVisible.length} hidden</span>}
             {shopFilter==="need" && shownNeed.length>0 && <span className="ml-auto text-[11px] text-yellow-300 tabular-nums">{shownVariants} variant{shownVariants===1?"":"s"} · {shownNeed.length} listing{shownNeed.length===1?"":"s"} · {scanPriceTotals(shownNeed)}</span>}
           </div>
@@ -7590,7 +7685,7 @@ function COMCScannerPanel(props) {
                     <div className="text-[10px] text-cyan-400 font-bold mb-0.5">{"\uD83D\uDCCC"} Pinned Matches ({ovEntries.length})</div>
                     <div className="max-h-32 overflow-y-auto space-y-0.5">
                       {ovEntries.map(function(entry) {
-                        var cStatus = statuses[entry.cardId] || "not_owned";
+                        var cStatus = scanStatus(entry.card);
                         var statusDot = cStatus === "owned" ? "bg-green-500" : cStatus === "in_transit" ? "bg-emerald-400" : "bg-gray-600";
                         var candIsAuto = cardHasAutograph(entry.card);
                         return (
@@ -7826,7 +7921,7 @@ function COMCScannerPanel(props) {
                                   <div>
                                     <span className="text-gray-500">DB Status: </span>
                                     <span className={cardStatus === "owned" ? "text-green-300" : cardStatus === "in_transit" ? "text-emerald-300" : "text-red-400"}>
-                                      {cardStatus === "owned" ? "Owned" : cardStatus === "in_transit" ? "In Transit" : "Not Owned"}
+                                      {matchedState?.owned && matchedState.inTransit ? "Owned + In Transit" : cardStatus === "owned" ? "Owned" : cardStatus === "in_transit" ? "In Transit" : "Not Owned"}
                                     </span>
                                   </div>
                                 )}
@@ -7956,7 +8051,7 @@ function COMCScannerPanel(props) {
                                       if (filtered.length > 0) return (
                                       <div className="max-h-56 overflow-y-auto space-y-0.5">
                                         {filtered.map(function(cand) {
-                                          var cStatus = statuses[cand.id] || "not_owned";
+                                          var cStatus = scanStatus(cand);
                                           var statusColor = cStatus === "owned" ? "text-green-300" : cStatus === "in_transit" ? "text-emerald-300" : "text-gray-400";
                                           var statusLabel = cStatus === "owned" ? "OWN" : cStatus === "in_transit" ? "TRNS" : "";
                                           var candIsAuto = cardHasAutograph(cand);
@@ -8065,7 +8160,7 @@ function COMCScannerPanel(props) {
                   var m = item.match;
                   var isApplied = applied[idx];
                   var resultPrice = window.TrackerMarket.scanPrice(p, parsedCurrency(p));
-                  var currentStatus = m ? (statuses[m.card.id] || "not_owned") : null;
+                  var currentStatus = m ? scanStatus(m.card) : null;
                   return (
                     <tr key={idx} className={"border-b border-gray-800 " + (isApplied ? "opacity-40 " : "") + (!m ? "bg-red-900/15" : m.score >= 85 ? "bg-green-900/10" : "bg-yellow-900/10")}>
                       <td className="px-0.5 py-0.5 whitespace-nowrap">
