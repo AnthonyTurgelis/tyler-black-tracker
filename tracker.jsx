@@ -8216,6 +8216,59 @@ function COMCScannerPanel(props) {
   );
 }
 
+function PublicMarketAsks({ offers }) {
+  const [q,setQ]=useState("");
+  const [kind,setKind]=useState("all");
+  const [day,setDay]=useState("");
+  const [more,setMore]=useState(false);
+  const dates=Array.from(new Set(offers.map(e=>e.observedDate))).sort().reverse();
+  const date=dates.includes(day)?day:dates[0];
+  const items=offers.filter(e=>e.observedDate===date && e.kind==="asking" && !e.soldConfirmed && /^https?:\/\//i.test(e.url));
+  const groups=new Map();
+  items.forEach(e=>{
+    const category=e.isProof?"proof":e.serial==="1/1"?"one":"other";
+    if(kind!=="all" && category!==kind) return;
+    const text=[e.product,e.cardNumber,e.variant,e.serial,e.grade,e.source,e.itemId].join(" ").toLowerCase();
+    if(!q.toLowerCase().trim().split(/\s+/).every(s=>text.includes(s)))return;
+    const key=[e.cardId||e.id,category,e.grade||""].join("|");
+    if(!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(e);
+  });
+  const rows=Array.from(groups.values());
+  function line(e){
+    return <a key={e.id} title={e.identityNote||undefined} href={e.url} target="_blank" rel="noopener noreferrer" className="flex flex-1 flex-wrap items-baseline gap-x-2 text-[11px] hover:bg-slate-800 py-1">
+      <span className="font-semibold tabular-nums text-white">{e.currency} {Number(e.amount).toFixed(2)}
+        {e.shipping && e.shipping.amount!=null ? " + "+Number(e.shipping.amount).toFixed(2)+" "+(e.shipping.destination||"ship") : " + ship?"}</span>
+      {e.serial && <b className="text-amber-300">{e.serial}</b>}
+      <b className="text-sky-300">#{e.cardNumber}</b>
+      <span className="text-slate-200">{e.product} · {e.variant} {e.grade||""}</span>
+      <span className="text-sky-300 underline">{e.source} ↗</span>
+      {e.identityStatus==="review_required" && <span className="text-amber-300">Check details</span>}
+    </a>;
+  }
+  return <div className="rounded-lg border border-slate-700 bg-slate-900/50 p-2">
+    <div className="flex flex-wrap gap-2 items-center text-xs">
+      <b className="text-white">Market asks</b>
+      <select aria-label="Market snapshot date" className="bg-slate-800 text-white rounded p-1" value={date} onChange={ev=>{setDay(ev.target.value);setMore(false);}}>
+        {dates.map(d=><option key={d}>{d}</option>)}
+      </select>
+      {[["all","All"],["one","Regular 1/1"],["proof","Proofs"],["other","Other"]].map(([v,t])=><button key={v} type="button" aria-pressed={kind===v} onClick={()=>{setKind(v);setMore(false);}} className={kind===v?"text-sky-300 font-bold":"text-slate-400"}>{t}</button>)}
+      <input className="rounded bg-slate-800 text-white p-1" aria-label="Search market asks" placeholder="Set, #, finish, source" value={q} onChange={ev=>{setQ(ev.target.value);setMore(false);}}/>
+      <span className="text-slate-400">{rows.length} groups</span>
+    </div>
+    {(more?rows:rows.slice(0,12)).map(g=>{
+      g.sort((a,b)=>(a.askCAD??Infinity)-(b.askCAD??Infinity));
+      return <div key={g[0].id} className="border-t border-slate-800">{g.length===1?line(g[0]):<details>
+        <summary className="cursor-pointer text-xs text-sky-300"><span className="font-bold">{g.length} offers</span><span className="inline-block align-middle ml-2">{line(g[0])}</span></summary>
+        <div className="pl-4">{g.slice(1).map(line)}</div>
+      </details>}</div>;
+    })}
+    {!rows.length && <div className="text-xs text-gray-400 py-2">No matching offers for this date.</div>}
+    {rows.length>12 && <button type="button" className="text-xs font-bold text-sky-300" onClick={()=>setMore(!more)}>{more?"Show fewer":"Show all "+rows.length+" groups"}</button>}
+    <div className="mt-1 text-[10px] text-slate-400">Asking prices only · lowest item price first per group · US and CA show shipping destination · offers may be cross-listed or end after capture.</div>
+  </div>;
+}
+
 function PricesPanel({ cards, statuses, setActiveTab, setDetailedCardId, setDetailedStatusFilter, setDetailedSnFilter, setDetailedProductFilter, setDetailedCardNumFilter }) {
   var [ph, setPh] = useState(function() { return loadPriceHistory(); });
   // Separate live public-market observations. Never write these into historical
@@ -8430,27 +8483,7 @@ function PricesPanel({ cards, statuses, setActiveTab, setDetailedCardId, setDeta
 
   return (
     <div className="space-y-2">
-      {publicOffers.length>0 && <div className="rounded-lg border border-slate-700 bg-slate-900/50 p-2">
-        <div className="mb-1 flex flex-wrap items-baseline justify-between gap-1">
-          <span className="text-xs font-bold text-white">Verified public listing snapshots</span>
-          <span className="text-[10px] text-slate-400">Asks only · not sold prices · destination-dependent shipping</span>
-        </div>
-        <div className="space-y-1">
-          {publicOffers.slice().sort(function(a,b){return String(b.observedDate).localeCompare(String(a.observedDate));}).slice(0,12).map(function(e){
-            return <div key={e.id} className="flex flex-wrap items-center justify-between gap-x-2 border-t border-slate-800 pt-1 text-[11px]">
-              <span className="min-w-0 text-slate-200">2026 Update #{e.cardNumber} · {e.variant}</span>
-              <span className="font-semibold tabular-nums text-white">{e.currency} {Number(e.amount).toFixed(2)}
-                {e.shipping && e.shipping.amount!=null ? " + ship "+e.shipping.currency+" "+Number(e.shipping.amount).toFixed(2) : ""}
-              </span>
-              <span className={e.identityStatus==="review_required" ? "text-amber-300" : "text-slate-400"}>
-                {e.identityStatus==="review_required" ? "Review identity" : "Ask"} · {e.observedDate}
-              </span>
-              <a href={e.url} target="_blank" rel="noopener noreferrer" className="text-sky-300 underline">Listing</a>
-            </div>;
-          })}
-        </div>
-        <div className="mt-1 text-[10px] text-slate-500">Seller may accept a lower Best Offer. Shipping reflects the captured locale, not a guaranteed rate. No confirmed sale or collection ownership change.</div>
-      </div>}
+      {publicOffers.length>0 && <PublicMarketAsks offers={publicOffers} />}
       {priceSyncError ? <div role="alert" className="rounded border border-amber-700 bg-amber-950/40 p-2 text-xs text-amber-200">{priceSyncError} Your local price evidence is retained.<button className="ml-2 underline" onClick={function(){savePriceHistory(loadPriceHistory());}}>Retry save</button></div> : null}
       {/* Header */}
       <div className="bg-gray-800 rounded-lg p-2">
