@@ -13,7 +13,7 @@
     });
     return clone(value);
   }
-  function cardLabel(card) {return [card.subject || card.playerName || card.player,card.product,card.cardNumber ? "#"+card.cardNumber : "",card.cardSet || "Base"].filter(Boolean).join(" · ");}
+  function cardLabel(card) {return [window.MODE==="tb" && window.CardCatalog?.isProof(card) && "PROOF",card.subject || card.playerName || card.player,card.product,card.cardNumber ? "#"+card.cardNumber : "",card.cardSet || "Base"].filter(Boolean).join(" · ");}
   function safeUrl(value) {try {const u=new URL(value);return /^https?:$/.test(u.protocol) && !u.username && !u.password ? u.href : "";} catch (_) {return "";}}
   function receiptSources(record) {
     const receipt=record?.receipt || {},events=(receipt.events || []).filter(event=>safeUrl(event.sourceUrl));

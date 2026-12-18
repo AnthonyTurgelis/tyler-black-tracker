@@ -37,7 +37,7 @@ function CopyInventoryPanel({cards = [], statuses = {}, cardDetails = {}, invent
     counts[status] = (counts[status] || 0) + 1;
     return counts;
   }, {});
-  const label = card => card ? `${card.subject || card.playerName || window.TEMPO_ROSTER?.[card.player]?.name || ""}${card.subject || card.playerName || window.TEMPO_ROSTER?.[card.player]?.name ? " · " : ""}${card.year && !String(card.product).startsWith(String(card.year)) ? card.year + " " : ""}${card.product} · #${card.cardNumber} · ${card.cardSet || "Base"}` : "Choose a card";
+  const label = card => card ? (window.MODE==="tb" && window.CardCatalog?.isProof(card) ? "PROOF · " : "") + `${card.subject || card.playerName || window.TEMPO_ROSTER?.[card.player]?.name || ""}${card.subject || card.playerName || window.TEMPO_ROSTER?.[card.player]?.name ? " · " : ""}${card.year && !String(card.product).startsWith(String(card.year)) ? card.year + " " : ""}${card.product} · #${card.cardNumber} · ${card.cardSet || "Base"}` : "Choose a card";
   React.useEffect(() => { if (initialCardId && cardById[initialCardId]) setQuery(label(cardById[initialCardId])); }, [initialCardId]);
   const legacyLabel = copy => copy.legacyStatus === "owned" || copy.legacyStatus === "for_sale" ? "Owned" : copy.legacyStatus === "in_transit" ? "In transit" : "Previously counted";
   const locationLabel = copy => copy.origin === "legacy" && copy.unallocated ? "Unallocated" : CI.LOCATIONS[copy.location] || "Unknown";

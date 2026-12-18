@@ -436,6 +436,14 @@ function inChecklist(card) {
 function matchesCatalogScope(card, scope) {
   return window.MODE !== "tb" || window.CardCatalog.matchesScope(card, scope);
 }
+// Presentation only. Identity, exports of raw fields and matcher inputs stay canonical.
+function proofTitlePrefix(card) {
+  return window.MODE === "tb" && card && window.CardCatalog.isProof(card) ? "PROOF · " : "";
+}
+function proofTitleBadge(card) {
+  if (!proofTitlePrefix(card)) return null;
+  return React.createElement("strong", {className:"mr-1 inline-block shrink-0 whitespace-nowrap rounded bg-violet-800 px-1 text-[10px] leading-4 text-white",title:window.CardCatalog.kindLabel(window.CardCatalog.getInfo(card).issueType)}, "PROOF");
+}
 function catalogBadge(card) {
   if (window.MODE !== "tb") return null;
   if (card.checklistAliasOf) return React.createElement("span", {className:"ml-1 text-[9px] text-gray-400",title:"Counted under checklist entry " + card.checklistAliasOf}, "Linked record");
@@ -446,7 +454,7 @@ function catalogBadge(card) {
     return React.createElement(source ? "a" : "span", Object.assign({className:"ml-1 inline-block text-[9px] text-slate-300",title:"Manufacturer print run; not individually serial numbered"}, source ? {href:source,target:"_blank",rel:"noopener noreferrer",onClick:function(e){e.stopPropagation();}} : {}), "PR " + meta.manufacturerPrintRun.toLocaleString());
   }
   if (info.issueType === "standard" && info.verification !== "unverified") return null;
-  var label = window.CardCatalog.isProof(card) ? "Proof · " + (info.signature === "unknown" ? "signature unconfirmed" : info.signature) : info.issueType === "custom" ? "Custom" : "Review";
+  var label = window.CardCatalog.isProof(card) ? (info.signature === "unknown" ? "signature unconfirmed" : info.signature) : info.issueType === "custom" ? "Custom" : "Review";
   return React.createElement("span", {className:"ml-1 inline-block rounded px-1 text-[9px] text-violet-300 bg-violet-950/70",title:window.CardCatalog.kindLabel(info.issueType)}, label);
 }
 function cardHasAutograph(card) { return window.MODE !== "tb" ? card.isAuto === "Yes" : window.CardCatalog.hasAutograph(card); }
@@ -2253,7 +2261,7 @@ function TylerBlackTracker() {
                       title={cardPlayers(card).map(player=>playerNameByKey[player] || player).join(" / ")}>{cardPlayers(card).map(player=>(playerNameByKey[player] || player).split(" ").pop()).join(" / ")}</span>
                   )}
                   <div className="flex-1 min-w-0 flex items-baseline gap-1 truncate" style={{fontSize:"clamp(9px,1.2vw,12px)"}}>
-                    <span className="font-semibold text-white whitespace-nowrap">#{card.cardNumber}</span>
+                    {proofTitleBadge(card)}<span className="font-semibold text-white whitespace-nowrap">#{card.cardNumber}</span>
                     {primaryColor ? (
                       <span className="truncate font-semibold px-1 rounded" style={{color: primaryColor.bg, background: primaryColor.bg + "26"}}>{card.cardSet}</span>
                     ) : (
@@ -2774,7 +2782,7 @@ function SummaryPanel({ cards = ALL_CARDS, segmentCards = ALL_CARDS, segmentInde
           return (
             <div key={card.id} className={"flex items-center gap-1 px-1.5 py-0 rounded " + cfg.bg} style={{fontSize:"clamp(8px,1vw,11px)"}}>
               <div className={"w-1.5 h-1.5 rounded-full flex-shrink-0 " + cfg.dot} />
-              <span className="flex-1 truncate">{trackerMode !== "tb" ? panelCardSubject(card) + " · " : ""}#{card.cardNumber} | {card.cardSet}{card.copies ? " /" + card.copies : ""} {sspBadge(card.cardSet)}{catalogBadge(card)}</span>
+              <span className="flex-1 truncate">{proofTitleBadge(card)}{trackerMode !== "tb" ? panelCardSubject(card) + " · " : ""}#{card.cardNumber} | {card.cardSet}{card.copies ? " /" + card.copies : ""} {sspBadge(card.cardSet)}{catalogBadge(card)}</span>
               <span className={"flex-shrink-0 " + (s === "owned" ? "text-green-300" : s === "in_transit" ? "text-emerald-300" : "text-gray-500")}>{[copyState.owned && "Owned",copyState.inTransit && "In Transit"].filter(Boolean).join(" + ") || cfg.label}</span>
             </div>
           );
@@ -3387,7 +3395,7 @@ function CardLookupPanel({ cards = ALL_CARDS, browseKey = "", onTogglePin, statu
                               title={cardPlayers(card).map(player=>playerNameByKey[player] || player).join(" / ")}>{cardPlayers(card).map(player=>(playerNameByKey[player] || player).split(" ").pop()).join(" / ")}</span>
                           )}
                           <div className="flex-1 min-w-0 flex items-baseline gap-1 truncate">
-                            {pv.prefix && <span className="text-gray-500 text-[9px] truncate flex-shrink">{pv.prefix}</span>}
+                            {proofTitleBadge(card)}{pv.prefix && <span className="text-gray-500 text-[9px] truncate flex-shrink">{pv.prefix}</span>}
                             {/* Variant highlight — now with bg tint matching the color, like Collection */}
                             {lookupPrimary ? (
                               <span className="font-bold text-[12px] truncate px-1 rounded" style={{color: lookupPrimary.bg, background: lookupPrimary.bg + "26"}}>{pv.highlight}</span>
@@ -3459,7 +3467,7 @@ function CardLookupPanel({ cards = ALL_CARDS, browseKey = "", onTogglePin, statu
               </button>; })()}
             </div>
           </div>
-          <div className="text-white font-bold text-[12px]">{trackerMode !== "tb" && <span className="text-purple-300 mr-2">{panelCardSubject(selectedCard)}</span>}{selectedCard.product}{trackerMode !== "tb" && onTogglePin && <button type="button" aria-pressed={d.pinned === true} aria-label={(d.pinned === true ? "Unpin focal card: " : "Pin focal card: ") + panelCardSubject(selectedCard) + " " + cardYear(selectedCard) + " " + selectedCard.product + " #" + selectedCard.cardNumber + " " + selectedCard.cardSet} title={d.pinned === true ? "Unpin focal card" : "Pin focal card"} onClick={function(e){e.stopPropagation();onTogglePin(selectedCard.id);}} className={"ml-2 rounded border px-1 text-[10px] " + (d.pinned === true ? "border-amber-600 text-amber-300 bg-amber-950/40" : "border-gray-700 text-gray-500 hover:text-amber-300")}>{d.pinned === true ? "★ Pinned" : "☆ Pin"}</button>}</div>
+          <div className="text-white font-bold text-[12px]">{trackerMode !== "tb" && <span className="text-purple-300 mr-2">{panelCardSubject(selectedCard)}</span>}{proofTitleBadge(selectedCard)}{selectedCard.product}{trackerMode !== "tb" && onTogglePin && <button type="button" aria-pressed={d.pinned === true} aria-label={(d.pinned === true ? "Unpin focal card: " : "Pin focal card: ") + panelCardSubject(selectedCard) + " " + cardYear(selectedCard) + " " + selectedCard.product + " #" + selectedCard.cardNumber + " " + selectedCard.cardSet} title={d.pinned === true ? "Unpin focal card" : "Pin focal card"} onClick={function(e){e.stopPropagation();onTogglePin(selectedCard.id);}} className={"ml-2 rounded border px-1 text-[10px] " + (d.pinned === true ? "border-amber-600 text-amber-300 bg-amber-950/40" : "border-gray-700 text-gray-500 hover:text-amber-300")}>{d.pinned === true ? "★ Pinned" : "☆ Pin"}</button>}</div>
           <div className="text-gray-400 text-[10px]">#{selectedCard.cardNumber} -- {selectedCard.cardSet}{selectedCard.copies ? <span className="text-yellow-400 font-black ml-1" style={{fontSize:"12px"}}>{" /" + selectedCard.copies}</span> : ""} {sspBadge(selectedCard.cardSet)}{catalogBadge(selectedCard)}</div>
           {cardHasAutograph(selectedCard) && <span className="text-yellow-500 text-[8px] font-bold bg-yellow-950/40 px-1 rounded">AUTO</span>}
           {selectedCard.isMem === "Yes" && <span className="text-purple-500 text-[8px] font-bold bg-purple-950/40 px-1 rounded ml-0.5">MEM</span>}
@@ -3850,7 +3858,7 @@ function DetailedPanel({ cards = ALL_CARDS, browseKey = "", onTogglePin, statuse
                   {trackerMode !== "tb" && <td className="px-1 py-0.5 text-purple-300 font-semibold" style={{maxWidth:"12rem"}}>{onTogglePin && <button type="button" aria-pressed={d.pinned === true} aria-label={(d.pinned === true ? "Unpin focal card: " : "Pin focal card: ") + panelCardSubject(card) + " " + cardYear(card) + " " + card.product + " #" + card.cardNumber + " " + card.cardSet} title={d.pinned === true ? "Unpin focal card" : "Pin focal card"} onClick={function(e){e.stopPropagation();onTogglePin(card.id);}} className={"mr-1 rounded px-0.5 " + (d.pinned === true ? "text-amber-300" : "text-gray-600 hover:text-amber-300")}>{d.pinned === true ? "★" : "☆"}</button>}{panelCardSubject(card)}<span className="block text-[8px] text-gray-500">{cardYear(card)}</span></td>}
                   <td className="px-0.5 py-0.5 text-gray-300 truncate" style={{maxWidth:"clamp(80px,11vw,180px)", fontSize:"9px"}} title={card.product}>{card.product}</td>
                   <td className="px-0.5 py-0.5 text-white font-medium whitespace-nowrap">{card.cardNumber}</td>
-                  <td className="px-0.5 py-0.5 text-gray-400 truncate" style={{fontSize: "9px", maxWidth:"clamp(90px,13vw,220px)"}} title={card.cardSet}>{card.cardSet}{sspBadge(card.cardSet) ? <span className="ml-0.5">{sspBadge(card.cardSet)}{catalogBadge(card)}</span> : null}</td>
+                  <td className="px-0.5 py-0.5 text-gray-400 truncate" style={{fontSize: "9px", maxWidth:"clamp(90px,13vw,220px)"}} title={proofTitlePrefix(card)+card.cardSet}>{proofTitleBadge(card)}{card.cardSet}{sspBadge(card.cardSet) ? <span className="ml-0.5">{sspBadge(card.cardSet)}{catalogBadge(card)}</span> : null}</td>
                   <td className="px-0.5 py-0.5 whitespace-nowrap">{(function(){
                     var dd = cardDetails[card.id] || {};
                     var eff = dd.printRun && dd.printRun !== "?" ? dd.printRun : card.copies;
@@ -4052,7 +4060,7 @@ function CleanupPanel({ statuses, cardDetails, updateCardDetail, setCardStatus, 
               <div className="flex items-start justify-between gap-2 mb-1">
                 <div className="flex-1 min-w-0">
                   <div className="text-xs text-gray-400 truncate">{card.product}</div>
-                  <div className="text-sm text-white font-semibold">{card.cardSet} {sspBadge(card.cardSet)}{catalogBadge(card)}</div>
+                  <div className="text-sm text-white font-semibold">{proofTitleBadge(card)}{card.cardSet} {sspBadge(card.cardSet)}{catalogBadge(card)}</div>
                   <div className="text-xs text-gray-500">#{card.cardNumber}{card.copies ? " /" + card.copies : ""}</div>
                 </div>
                 <div className="flex flex-col items-end gap-1 shrink-0">
@@ -4344,7 +4352,7 @@ function SyncPanel({ cards, touchupCards, cardDetails, syncIndex, setSyncIndex, 
                       <div key={m.card.id + "-" + i} className={"flex items-center gap-2 px-2 py-1 rounded text-xs " + (synced ? "bg-green-950/30 border border-green-900/50" : "bg-gray-800 border border-gray-700")}>
                         <span className={"w-4 text-center font-bold " + (synced ? "text-green-400" : "text-orange-400")}>{synced ? "\u2713" : "!"}</span>
                         <span className="text-gray-500 w-16 flex-shrink-0">#{m.card.cardNumber}</span>
-                        <span className={"flex-1 min-w-0 truncate " + (synced ? "text-green-300" : "text-white")}>{m.card.cardSet} <span className="text-gray-600">| {m.card.product}</span></span>
+                        <span className={"flex-1 min-w-0 truncate " + (synced ? "text-green-300" : "text-white")}>{proofTitleBadge(m.card)}{m.card.cardSet} <span className="text-gray-600">| {m.card.product}</span></span>
                         {!synced ? (
                           <button onClick={function() { verifySingle(m.card.id); }} className="px-2 py-0.5 bg-green-800 hover:bg-green-700 text-green-200 text-[10px] rounded flex-shrink-0">Verify</button>
                         ) : (
@@ -4396,7 +4404,7 @@ function SyncPanel({ cards, touchupCards, cardDetails, syncIndex, setSyncIndex, 
             </div>
           </div>
           <div className="bg-gray-800 rounded-lg p-4 mb-3">
-            <div className={(mode === "sync" ? "text-orange-400" : "text-purple-400") + " font-bold text-lg"}>{card.product}</div>
+            <div className={(mode === "sync" ? "text-orange-400" : "text-purple-400") + " font-bold text-lg"}>{proofTitleBadge(card)}{card.product}</div>
             <div className="text-gray-300 text-sm">#{card.cardNumber} - {panelCardSubject(card)}{card.copies ? " SN " + card.copies : ""}{window.MODE === "tb" ? " - Milwaukee Brewers" : card.team ? " - " + card.team : ""}</div>
             <div className="flex items-center justify-between mt-1">
               <span className="text-gray-500 text-xs">{card.cardSet} {sspBadge(card.cardSet)}{catalogBadge(card)}</span>
@@ -4439,7 +4447,7 @@ function SyncPanel({ cards, touchupCards, cardDetails, syncIndex, setSyncIndex, 
                 var d = cardDetails[c.id] || {};
                 return (
                   <div key={c.id} onClick={function() { setActiveIdx(i); }} className={"px-3 py-1.5 rounded cursor-pointer flex items-center gap-2 text-xs " + (isActive ? (mode === "sync" ? "bg-orange-900/40 border border-orange-700" : "bg-purple-900/40 border border-purple-700") : "bg-gray-800 hover:bg-gray-750 border border-transparent")}>
-                    <span className={(isActive ? "text-white font-medium" : "text-gray-400") + " flex-1 min-w-0 truncate"}>#{c.cardNumber} | {c.cardSet} {sspBadge(c.cardSet)}{catalogBadge(c)}<span className="text-gray-600">| {c.product}</span></span>
+                    <span className={(isActive ? "text-white font-medium" : "text-gray-400") + " flex-1 min-w-0 truncate"}>{proofTitleBadge(c)}#{c.cardNumber} | {c.cardSet} {sspBadge(c.cardSet)}{catalogBadge(c)}<span className="text-gray-600">| {c.product}</span></span>
                     {((!hidePrices && d.price) || d.serial) && <span className="flex-shrink-0">{!hidePrices && d.price ? <span className="text-gray-600">{displayPrice(d.price)}</span> : ""}{d.serial ? <span className="text-yellow-400 font-black ml-1">{"#" + d.serial}</span> : ""}</span>}
                     <span className="flex gap-1.5 flex-shrink-0">
                       <a href={tcdbUrl(c)} target="_blank" rel="noopener noreferrer" onClick={function(e) { e.stopPropagation(); }} className="font-bold text-cyan-400 hover:text-cyan-200">T</a>
@@ -7654,7 +7662,7 @@ function COMCScannerPanel(props) {
                       React.createElement("td", {className:"px-1 py-1"},
                         row.matched ?
                           React.createElement("div", null,
-                            React.createElement("span", {className:"text-white"}, row.card.cardNumber),
+                            proofTitleBadge(row.card), React.createElement("span", {className:"text-white"}, row.card.cardNumber),
                             React.createElement("span", {className:"text-gray-500 ml-1"}, row.card.cardSet !== "Base" ? row.card.cardSet : ""),
                             React.createElement("div", {className:"text-gray-600 text-[9px]"}, row.card.year + " " + row.card.product)
                           ) :
@@ -7786,7 +7794,7 @@ function COMCScannerPanel(props) {
                             <span className={"w-1.5 h-1.5 rounded-full flex-shrink-0 " + statusDot}></span>
                             <span className="text-gray-500 font-mono flex-shrink-0">#{entry.card.cardNumber}</span>
                             <span className="text-gray-400 flex-shrink-0 max-w-[100px] truncate" title={entry.card.product}>{String(entry.card.product).replace(/^\d{4}\s+/, "")}</span>
-                            <span className="text-gray-200 flex-1 truncate">{entry.card.cardSet || "Base"} {sspBadge(entry.card.cardSet)}</span>
+                            <span className="text-gray-200 flex-1 truncate">{proofTitleBadge(entry.card)}{entry.card.cardSet || "Base"} {sspBadge(entry.card.cardSet)}</span>
                             {entry.card.copies && <span className="text-purple-400 font-bold flex-shrink-0">{"/" + entry.card.copies}</span>}
                             {candIsAuto && <span className="text-yellow-400 text-[8px] font-bold bg-yellow-900/50 px-0.5 rounded flex-shrink-0">AU</span>}
                             <span className="text-gray-700 flex-shrink-0" title={entry.key}>{"\u2190"}</span>
@@ -7888,6 +7896,10 @@ function COMCScannerPanel(props) {
                     }
                     var isPriceDrop = hasPriceDrop && !seenDrops[origIdx];
                     var fields = scanColumns(item);
+                    // Unmatched proof titles stay under Review and never become a regular 1/1.
+                    var proofRow = window.MODE === "tb" && (isExact ? window.CardCatalog.isProof(m.card) :
+                      window.CardCatalog.isProof({product:p.product,cardSet:[p.variant,p.rawSet].filter(Boolean).join(" ")}) ||
+                      /\b(?:pre[\s-]*prod(?:uction)?|PPP)\b/i.test(p.rawSet||""));
                     var status = !isExact ? "Review" : matchedState.owned && matchedState.inTransit ? "Both" :
                       isNeed ? "Need" : matchedState.owned ? "Owned" : "Transit";
                     var badge = isPriceDrop ? "↓ Price" : isApplied ? "Added" : hasBid ? "Bid placed" :
@@ -7897,7 +7909,7 @@ function COMCScannerPanel(props) {
                     var kind = offer.kind;
                     var listingUrl = isExp && window.TrackerMarket.safeUrl(p.itemUrl || p.url || p.sourceUrl);
                     var price = parsedMoney(p,scanPrice.amount);
-                    var summary = [p.year,fields.product,fields.cardNo,fields.variant,fields.run && "/"+fields.run,status,price].filter(Boolean).join(" · ");
+                    var summary = [proofRow && "PROOF",p.year,fields.product,fields.cardNo,fields.variant,fields.run && "/"+fields.run,status,price].filter(Boolean).join(" · ");
                     var extraShipping = !scanPrice.includesShipping && scanPrice.amount != null && (p.source==="eBay" || p.shipping) && p.priceBasis !== "order_total";
                     return (
                       <React.Fragment key={origIdx}>
@@ -7925,8 +7937,9 @@ function COMCScannerPanel(props) {
                           <td className="sc-year">{p.year}</td>
                           <td className="sc-product" title={fields.product}>{fields.product}</td>
                           <td className="sc-finish">
-                            <button className="sc-title" title={p.rawSet || summary} aria-label={summary} aria-expanded={!!isExp}
+                            <button className="sc-title" title={p.rawSet ? (proofRow ? "PROOF · " : "")+p.rawSet : summary} aria-label={summary} aria-expanded={!!isExp}
                               onClick={function(e){e.stopPropagation();toggleExpand(origIdx);}}>
+                              {proofRow && <strong className="rounded bg-violet-800 px-1 text-[10px] leading-4 text-white">PROOF</strong>}
                               {p.graded && <span className="text-pink-300">{p.graded}</span>}
                               {p.isAuto && !/auto|signature/i.test(fields.variant) && <span className="text-amber-300">AU</span>}
                               <span className="sc-variant"><bdi dir="ltr">{fields.variant}</bdi></span>
@@ -7946,8 +7959,8 @@ function COMCScannerPanel(props) {
                           <tr>
                             <td colSpan={8} className="scan-detail">
                               <div>
-                                <div className="text-slate-100">{p.rawSet}</div>
-                                {isExact ? <div className="text-sky-200">{m.card.product} · #{m.card.cardNumber} · {m.card.cardSet || "Base"}{fields.run && " /"+fields.run} · {status==="Both"?"Owned + In Transit":status}{m.override?" · Pinned":""}</div>
+                                <div className="text-slate-100">{proofRow && <b className="mr-1 text-violet-200">PROOF · </b>}{p.rawSet}</div>
+                                {isExact ? <div className="text-sky-200">{proofTitleBadge(m.card)}{m.card.product} · #{m.card.cardNumber} · {m.card.cardSet || "Base"}{fields.run && " /"+fields.run} · {status==="Both"?"Owned + In Transit":status}{m.override?" · Pinned":""}</div>
                                   : <div className="text-amber-300">{p.matchReview || "Choose a matching card"}</div>}
                                 <div className="scan-meta">
                                   <span>{window.TrackerMarket.kindLabel(kind)} {parsedMoney(p)}</span>
@@ -8082,7 +8095,7 @@ function COMCScannerPanel(props) {
                                               <span className="text-gray-500 font-mono text-[10px] w-12 flex-shrink-0">#{cand.cardNumber}</span>
                                               {addForm.textSearch && <span className="text-gray-500 text-[10px] w-10 flex-shrink-0">{cardYear(cand)}</span>}
                                               {addForm.textSearch && <span className="text-gray-600 text-[10px] max-w-[80px] truncate flex-shrink-0" title={cand.product}>{String(cand.product).replace(/^\d{4}\s*/, "")}</span>}
-                                              <span className="text-gray-200 flex-1 truncate">{cand.cardSet || "Base"}</span>
+                                              <span className="text-gray-200 flex-1 truncate">{proofTitleBadge(cand)}{cand.cardSet || "Base"}</span>
                                               {cand.copies && <span className="text-purple-400 font-bold text-[10px] flex-shrink-0">{"/" + cand.copies}</span>}
                                               {candIsAuto && <span className="text-yellow-400 text-[8px] font-bold bg-yellow-900/50 px-0.5 rounded flex-shrink-0">AU</span>}
                                               <button onClick={function(){ assignCandidate(origIdx, cand); }} className="px-2 py-0.5 bg-green-700 hover:bg-green-600 text-white rounded text-[10px] font-bold flex-shrink-0">Assign</button>
@@ -8191,7 +8204,7 @@ function COMCScannerPanel(props) {
                         <span className="text-gray-300">{p.rawSet || (p.product || "") + " " + (p.variant || "")}</span>
                       </td>
                       <td className="px-0.5 py-0.5 truncate" style={{maxWidth:"clamp(100px,15vw,250px)"}}>
-                        {m ? <span className="text-cyan-300">{"#" + m.card.cardNumber + " " + (m.card.cardSet || "Base")}{sspBadge(m.card.cardSet)}</span> : <span className="text-gray-600">—</span>}
+                        {m ? <span className="text-cyan-300">{proofTitleBadge(m.card)}{"#" + m.card.cardNumber + " " + (m.card.cardSet || "Base")}{sspBadge(m.card.cardSet)}</span> : <span className="text-gray-600">—</span>}
                       </td>
                       <td className="px-0.5 py-0.5 text-right text-green-300 font-bold whitespace-nowrap">{parsedMoney(p,resultPrice.amount)}<span className="block text-[8px] font-normal text-gray-400">{window.TrackerMarket.kindLabel(parsedPriceKind(p))} · {resultPrice.detail}</span></td>
                       <td className="px-0.5 py-0.5 text-center whitespace-nowrap">
@@ -8228,7 +8241,7 @@ function PublicMarketAsks({ offers }) {
   items.forEach(e=>{
     const category=e.isProof?"proof":e.serial==="1/1"?"one":"other";
     if(kind!=="all" && category!==kind) return;
-    const text=[e.product,e.cardNumber,e.variant,e.serial,e.grade,e.source,e.itemId].join(" ").toLowerCase();
+    const text=[e.isProof?"PROOF":"",e.product,e.cardNumber,e.variant,e.serial,e.grade,e.source,e.itemId].join(" ").toLowerCase();
     if(!q.toLowerCase().trim().split(/\s+/).every(s=>text.includes(s)))return;
     const key=[e.cardId||e.id,category,e.grade||""].join("|");
     if(!groups.has(key)) groups.set(key,[]);
@@ -8236,12 +8249,12 @@ function PublicMarketAsks({ offers }) {
   });
   const rows=Array.from(groups.values());
   function line(e){
-    return <a key={e.id} title={e.identityNote||undefined} href={e.url} target="_blank" rel="noopener noreferrer" className="flex flex-1 flex-wrap items-baseline gap-x-2 text-[11px] hover:bg-slate-800 py-1">
+    return <a key={e.id} title={e.isProof ? ["PROOF",e.product,"#"+e.cardNumber,e.variant,e.identityNote].filter(Boolean).join(" · ") : e.identityNote||undefined} href={e.url} target="_blank" rel="noopener noreferrer" className="flex flex-1 flex-wrap items-baseline gap-x-2 text-[11px] hover:bg-slate-800 py-1">
       <span className="font-semibold tabular-nums text-white">{e.currency} {Number(e.amount).toFixed(2)}
         {e.shipping && e.shipping.amount!=null ? " + "+Number(e.shipping.amount).toFixed(2)+" "+(e.shipping.destination||"ship") : " + ship?"}</span>
       {e.serial && <b className="text-amber-300">{e.serial}</b>}
       <b className="text-sky-300">#{e.cardNumber}</b>
-      <span className="text-slate-200">{e.product} · {e.variant} {e.grade||""}</span>
+      <span className="text-slate-200">{e.isProof && <strong className="mr-1 inline-block rounded bg-violet-800 px-1 text-[10px] leading-4 text-white">PROOF</strong>}{e.product} · {e.variant} {e.grade||""}</span>
       <span className="text-sky-300 underline">{e.source} ↗</span>
       {e.identityStatus==="review_required" && <span className="text-amber-300">Check details</span>}
     </a>;
@@ -8527,7 +8540,7 @@ function PricesPanel({ cards, statuses, setActiveTab, setDetailedCardId, setDeta
               <div className="flex items-center gap-2">
                 <span className={"w-2.5 h-2.5 rounded-full " + statusDot}></span>
                 <div>
-                  <span className="text-white font-bold text-xs">{c.product}</span>
+                  <span className="text-white font-bold text-xs">{proofTitleBadge(c)}{c.product}</span>
                   <span className="text-gray-400 text-[10px] ml-1.5">#{c.cardNumber}</span>
                 </div>
               </div>
@@ -8729,7 +8742,7 @@ function PricesPanel({ cards, statuses, setActiveTab, setDetailedCardId, setDeta
                                 <span className="text-gray-500 font-mono text-[10px] w-14 flex-shrink-0">#{cand.cardNumber}</span>
                                 {pickSearch && <span className="text-gray-500 text-[10px] w-10 flex-shrink-0">{cardYear(cand)}</span>}
                                 {pickSearch && <span className="text-gray-600 text-[10px] max-w-[80px] truncate flex-shrink-0" title={cand.product}>{String(cand.product).replace(/^\d{4}\s*/, "")}</span>}
-                                <span className="text-gray-200 flex-1 truncate">{cand.cardSet || "Base"}</span>
+                                <span className="text-gray-200 flex-1 truncate">{proofTitleBadge(cand)}{cand.cardSet || "Base"}</span>
                                 {cand.copies && <span className="text-purple-400 font-bold text-[10px] flex-shrink-0">{"/" + cand.copies}</span>}
                                 {candIsAuto && <span className="text-yellow-400 text-[8px] font-bold bg-yellow-900/50 px-0.5 rounded flex-shrink-0">AU</span>}
                                 {hasExisting && <span className="text-indigo-400 text-[8px] flex-shrink-0" title="Already has price data">{"\uD83D\uDCC8"}</span>}
@@ -8785,7 +8798,7 @@ function PricesPanel({ cards, statuses, setActiveTab, setDetailedCardId, setDeta
                     <td className="py-0.5 px-1">{row.flagged ? <span className="text-yellow-400 text-[9px]" title="Suspicious - verify match">⚠</span> : <span className={"inline-block w-1.5 h-1.5 rounded-full " + statusDot}></span>}</td>
                     <td className="py-0.5 px-1 text-gray-300 truncate" style={{maxWidth:"clamp(100px,12vw,200px)"}} title={c.product + " - Click to view full set"}><button onClick={function(e) { e.stopPropagation(); setActiveTab("detailed"); setDetailedProductFilter(c.product); setDetailedCardNumFilter(null); setDetailedStatusFilter("all"); setDetailedSnFilter("all"); }} className="text-left hover:text-indigo-300 hover:underline truncate w-full">{c.product.replace(/^\d{4}\s*/, "")}</button></td>
                     <td className="py-0.5 px-1"><button onClick={function(e) { e.stopPropagation(); setActiveTab("detailed"); setDetailedProductFilter(c.product); setDetailedCardNumFilter(c.cardNumber); setDetailedStatusFilter("all"); setDetailedSnFilter("all"); }} className="text-gray-500 hover:text-purple-300 hover:underline" title={"View all #" + c.cardNumber + " variants"}>{c.cardNumber}</button></td>
-                    <td className="py-0.5 px-1 text-gray-400 truncate" style={{maxWidth:"clamp(80px,10vw,180px)"}} title={c.cardSet}>{c.cardSet || "Base"}<span className="block text-[8px] text-cyan-400">{window.TrackerMarket.kindLabel(row.kind)}{row.currency === "UNKNOWN" ? "" : " · "+row.currency}</span><span className="block text-[8px] text-violet-300">{row.conditionLabel}{row.first.priceBasis && row.first.priceBasis !== "item" ? " · "+row.first.priceBasis : ""}</span></td>
+                    <td className="py-0.5 px-1 text-gray-400 truncate" style={{maxWidth:"clamp(80px,10vw,180px)"}} title={proofTitlePrefix(c)+c.cardSet}>{proofTitleBadge(c)}{c.cardSet || "Base"}<span className="block text-[8px] text-cyan-400">{window.TrackerMarket.kindLabel(row.kind)}{row.currency === "UNKNOWN" ? "" : " · "+row.currency}</span><span className="block text-[8px] text-violet-300">{row.conditionLabel}{row.first.priceBasis && row.first.priceBasis !== "item" ? " · "+row.first.priceBasis : ""}</span></td>
                     <td className="py-0.5 px-1 text-right text-purple-400 font-bold">{c.copies ? "/" + c.copies : ""}</td>
                     <td className="py-0.5 px-1 text-right font-bold text-indigo-300">{window.TrackerMarket.formatMoney(row.latestPrice, row.currency)}</td>
                     <td className={"py-0.5 px-1 text-right font-bold " + trendColor}>{trendText}</td>
@@ -9669,7 +9682,7 @@ function ChangelogPanel({ changelog, onOpenCard }) {
   const cardName = useCallback(function(e) {
     if (e.type==="system" && !e.cardId) return "Tracker update";
     var c=CARD_BY_ID[e.cardId];
-    return c ? String(c.product||"")+" · #"+String(c.cardNumber||"")+" · "+String(c.cardSet||"")
+    return c ? proofTitlePrefix(c)+String(c.product||"")+" · #"+String(c.cardNumber||"")+" · "+String(c.cardSet||"")
       : e.sourceKey ? String(e.sourceKey).replace(/\|/g," · ")
       : e.cardLabel || (e.cardId ? "Card #"+e.cardId : "Unmatched source");
   }, []);
@@ -9870,7 +9883,7 @@ function ExportPanel({ statuses, copySummaries, cardDetails, forSaleFlags, needs
   }
 
   function buildFullName(card) {
-    var base = (window.MODE !== "tb" ? panelCardSubject(card) + " " : "") + card.product + " ";
+    var base = proofTitlePrefix(card) + (window.MODE !== "tb" ? panelCardSubject(card) + " " : "") + card.product + " ";
     if (card.cardSet && card.cardSet !== "Base") base += "- " + card.cardSet + " ";
     base += "#" + card.cardNumber;
     return base;
