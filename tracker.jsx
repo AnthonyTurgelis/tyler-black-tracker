@@ -4733,7 +4733,12 @@ function COMCScannerPanel(props) {
     var candidates = [];
     var cardNoFilter = p.cardNoClean || p.cardNo || "";
 
-    if (p.source === "eBay" || p.source === "Whatnot" || p.source === "130point") {
+    // Keep resolved alternatives together. Text search still covers the whole catalogue.
+    if (!multiSubject && p.source==="eBay" && p.matchOptions && p.matchOptions.length>1)
+      candidates=cards.filter(c=>p.matchOptions.includes(c.id));
+    if (candidates.length) {
+      cardNoFilter="";
+    } else if (p.source === "eBay" || p.source === "Whatnot" || p.source === "130point") {
       // eBay/Whatnot: title-scan scoring across ALL products for this year
       var titleNorm = raw.replace(/[^a-z0-9 ]/g, " ").replace(/ +/g, " ");
       var scored = [];
@@ -4766,14 +4771,6 @@ function COMCScannerPanel(props) {
         }
       }
       cardNoFilter = bestNum;
-      // Put the actual shortlist ahead of fuzzy text hits. Full search stays available.
-      if (!multiSubject && p.matchOptions && p.matchOptions.length) {
-        var options = p.matchOptions.map(id=>cards.find(c=>c.id===id)).filter(Boolean);
-        if (options.length) {
-          candidates=options.concat(candidates.filter(c=>!p.matchOptions.includes(c.id)));
-          cardNoFilter=p.cardNoClean || p.cardNo || "";
-        }
-      }
     } else {
       // COMC: original product-family matching
       var prodLower = p.product.toLowerCase().trim();
@@ -4839,7 +4836,7 @@ function COMCScannerPanel(props) {
     setAddingIdx(origIdx);
   }
 
-  // Assign a "Not in DB" item to a specific DB card (user picks from candidates)
+  // Assign an unmatched listing to the card chosen by the owner.
   function assignCandidate(origIdx, candidateCard) {
     if (!multiSubject && candidateCard.checklistAliasOf) candidateCard=CARD_BY_ID[candidateCard.checklistAliasOf];
     // Save persistent override so this match survives repaste
