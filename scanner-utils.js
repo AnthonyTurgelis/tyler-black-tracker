@@ -83,7 +83,10 @@
   }
   function titleLine(line, options) {
     line=String(line||'').trim();
-    if(!/\b(?:19|20)\d{2}\b/.test(line.replace(/\/\s*\d+\b/g,' '))||/^(?:order\s+(?:date|total)|(?:sale|purchase|sold|end|delivery)?\s*date|delivered|expected|estimated|ship(?:ping|ped)?)\b/i.test(line))return false;
+    // A slash before a release year and brand can separate the subject and set.
+    // Keep the original title intact for pins and the source-specific parser.
+    var yearText=line.replace(/(\btyler\s+black)\s*\/\s*(?=20[12]\d\s+(?:topps|bowman|panini|leaf|donruss)\b)/ig,'$1 ').replace(/\/\s*\d+\b/g,' ');
+    if(!/\b(?:19|20)\d{2}\b/.test(yearText)||/^(?:order\s+(?:date|total)|(?:sale|purchase|sold|end|delivery)?\s*date|delivered|expected|estimated|ship(?:ping|ped)?)\b/i.test(line))return false;
     return subjects(line,options.cards,options.roster).length>0 || /\b(?:topps|panini|bowman|donruss|prizm|national treasures|flawless|impeccable|leaf|upper deck|fleer|parkhurst|parkside|press pass|traks|action packed|score|finest|hoops|select|metal|allen.*ginter|stadium club)\b/i.test(line) || /#\S+|Opens in a new window or tab|\b(?:autographs?|refractors?|rookie|trading card|RC|PSA|BGS|SGC)\b/i.test(line);
   }
   function safeSourceUrl(value) {try {var u=new URL(String(value||''));return /^https?:$/.test(u.protocol)&&!u.username&&!u.password?u.href:'';}catch(_){return '';}}

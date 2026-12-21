@@ -4490,7 +4490,7 @@ function COMCScannerPanel(props) {
   var _ib = useState(false), importBusy = _ib[0], setImportBusy = _ib[1];
   var _mo = useState(_ps.mode || "auto"), mode = _mo[0], setMode = _mo[1];
   var _cur = useState(_ps.scanCurrency || "UNKNOWN"), scanCurrency = _cur[0], setScanCurrency = _cur[1];
-  var _sf = useState(_ps.shopFilter || "need"), shopFilter = _sf[0], setShopFilter = _sf[1];
+  var _sf = useState(_ps.shopFilter === "review" ? "nomatch" : _ps.shopFilter || "need"), shopFilter = _sf[0], setShopFilter = _sf[1];
   var _pt130f = useState("all"), pt130Filter = _pt130f[0], setPt130Filter = _pt130f[1];
   var _stf = useState(_ps.scanTags || {auto:false, sn:false, graded:false}), scanTags = _stf[0], setScanTags = _stf[1];
   function toggleScanTag(tag) { setScanCardNo(""); setScanTags(function(prev) { var n = Object.assign({}, prev); n[tag] = !n[tag]; return n; }); }
@@ -4766,6 +4766,14 @@ function COMCScannerPanel(props) {
         }
       }
       cardNoFilter = bestNum;
+      // Put the actual shortlist ahead of fuzzy text hits. Full search stays available.
+      if (!multiSubject && p.matchOptions && p.matchOptions.length) {
+        var options = p.matchOptions.map(id=>cards.find(c=>c.id===id)).filter(Boolean);
+        if (options.length) {
+          candidates=options.concat(candidates.filter(c=>!p.matchOptions.includes(c.id)));
+          cardNoFilter=p.cardNoClean || p.cardNo || "";
+        }
+      }
     } else {
       // COMC: original product-family matching
       var prodLower = p.product.toLowerCase().trim();
@@ -4878,10 +4886,12 @@ function COMCScannerPanel(props) {
         recordPrice(candidateCard.id, listingPrice, item.parsed.source || (mode === "shop" ? "COMC" : mode === "ebay" ? "eBay" : mode === "sportlots" ? "SportLots" : mode === "whatnot" ? "Whatnot" : mode === "130pt" ? "130point" : "Unknown"), item.parsed.rawSet || item.raw || "", null, item.parsed);
       }
     }
-    // Force the match to point to this card
+    // A picked match must group and display just like a pinned match on replay.
     var updatedParsed = parsed.map(function(r, ri) {
       if (ri === origIdx) {
-        return { parsed: r.parsed, match: { card: candidateCard, score: 100 }, raw: r.raw };
+        var picked=Object.assign({},r.parsed);
+        delete picked.matchReview; delete picked.matchOptions;
+        return { parsed: picked, match: { card: candidateCard, score: 100, override:picked.recordType!=="purchase" }, raw: r.raw };
       }
       return r;
     });
@@ -5276,6 +5286,7 @@ function COMCScannerPanel(props) {
     // Normalise punctuation for parsing only. Keep the original listing title.
     var originalTitle = title;
     title=title.replace(/[‐‑‒–—]/g,"-").replace(/#\s+(?=[a-z0-9])/ig,"#")
+      .replace(/\btyler\s+black\s*\/\s*(?=20[12]\d\s+(?:topps|bowman|panini|leaf|donruss)\b)/i,"Tyler Black ")
       .replace(/\b(?:0?4\/30\/(?:20)?24|2024-04-30)\b/g," ");
     var tl = title.toLowerCase();
     var ym = title.replace(/\/\s*\d+\b/g," ").match(/\b(20[12]\d)\b/);
@@ -5290,7 +5301,7 @@ function COMCScannerPanel(props) {
     });
     var titleForCN = numbering.replace(/#?\b(?:\d+|one)\s*(?:\/|of)\s*(?:\d+|one)\b/ig," ").replace(/Serial\s*#?\d+/ig, "SERIAL_STRIPPED");
     // Pattern 1: #USC174, #BD-200, #BDC-200, #US150, #PDP33, #II-25 (letter+digit combos)
-    var cnm = titleForCN.match(/#([A-Za-z][A-Za-z0-9]*-?[A-Za-z0-9]*\d+[A-Za-z]*(?:-[A-Za-z0-9]+)?)/i);
+    var cnm = titleForCN.match(/#(89(?:US|CU)-?\d+\b|[A-Za-z][A-Za-z0-9]*-?[A-Za-z0-9]*\d+[A-Za-z]*(?:-[A-Za-z0-9]+)?)/i);
     if (cnm) cardNo = cnm[1];
     // Pattern 1b: #DIGITS NOT followed by /DIGITS (pure numeric card numbers like #578, #177, #120)
     if (!cardNo) {
@@ -5347,6 +5358,14 @@ function COMCScannerPanel(props) {
     };
   }
 
+  function acceptsEbayTitle(title) {
+    if (!acceptsSubject(title)) return false;
+    if (multiSubject) return true;
+    var lower = title.toLowerCase();
+    return !EBAY_NOT_TB.some(function(name){return lower.includes(name);}) &&
+      !EBAY_SPORT_EXCLUDE.some(function(sport){return lower.includes(sport);});
+  }
+
   function parseEbaySearchResults(text) {
     // eBay copies the accessibility label inline or on the line after the title.
     var lines = text.replace(/\r?\n[ \t]*Opens in a new window or tab/g, " Opens in a new window or tab").split("\n");
@@ -5364,17 +5383,7 @@ function COMCScannerPanel(props) {
       if (!title || title.length < 10) continue;
       if (/^Shop on eBay/i.test(title)) continue;
       if (/complete your set|set builder|you pick/i.test(title)) continue;
-      var titleLow = title.toLowerCase();
-      if (!acceptsSubject(title)) continue;
-      var excluded = false;
-      for (var ei = 0; !multiSubject && ei < EBAY_NOT_TB.length; ei++) {
-        if (titleLow.indexOf(EBAY_NOT_TB[ei]) !== -1) { excluded = true; break; }
-      }
-      if (excluded) continue;
-      for (var si = 0; !multiSubject && si < EBAY_SPORT_EXCLUDE.length; si++) {
-        if (titleLow.indexOf(EBAY_SPORT_EXCLUDE[si]) !== -1) { excluded = true; break; }
-      }
-      if (excluded) continue;
+      if (!acceptsEbayTitle(title)) continue;
       var price = "", rawPrice = "", shipping = "", shippingNum = null, shippingCurrency = "UNKNOWN", timeLeft = "", condition = "";
       var listingType = "", bids = "", binPrice = "";
       for (var j = i + 1; j < Math.min(i + 20, lines.length); j++) {
@@ -5458,8 +5467,12 @@ function COMCScannerPanel(props) {
         if (legacy.length) return legacy;
       }
       return genericListings(text, "eBay").filter(function(p) {
-        return acceptsSubject(p.rawSet || "");
+        return receipt ? acceptsSubject(p.rawSet || "") : acceptsEbayTitle(p.rawSet || "");
       }).map(function(p) {
+        if (!p.listingType && p.recordType === "listing") {
+          var type = (p.currencyText || "").match(/^[ \t]*(Buy It Now|or Best Offer)\b/im);
+          if (type) p.listingType = /^buy/i.test(type[1]) ? "bin" : "best_offer";
+        }
         if (multiSubject) return p;
         var identity = parseEbayTitle(p.rawSet);
         return Object.assign({}, p, {
@@ -5476,7 +5489,12 @@ function COMCScannerPanel(props) {
     // second text title, both inline and separate accessibility labels.
     var receipt=/(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(input) || window.CollectionScanner.receiptPipe(input);
     if(!receipt){
-      input=input.replace(/(?:^|\n)\s*(?:Inspired by your (?:activity|recent views)|Pick up where you left off|Related Searches|Recommended for you|You (?:may|might) also like|Popular in your interests)\s*(?:\n|$)[\s\S]*/i,"");
+      input=input.replace(/(?:^|\n)\s*(?:Inspired by your (?:activity|recent views)|Pick up where you left off|Related Searches|Recommended for you|You (?:may|might) also like|Popular in your interests|Recently viewed items|Results Pagination\b[^\n]*)\s*(?:\n|$)[\s\S]*/i,"");
+      // The search heading can be mistaken for a player line under an ad.
+      // Strip only eBay's image counter before checking adjacent titles so
+      // separate sellers, prices, actual serials and image variations survive.
+      input=input.replace(/^[ \t]*[\d,.]+\+?[ \t]+results?[ \t]+for[ \t]+[^\n]*/gim,"")
+        .replace(/(?:^|[ \t]+)Image[ \t]+\d+[ \t]+of[ \t]+\d+(?=[ \t]*(?:Opens in a new window or tab)?[ \t]*$)/gim,"");
       var lines=input.split("\n"), last="";
       input=lines.filter(function(line){
         var t=line.trim().replace(/\s*Opens in a new window or tab\s*$/i,"").replace(/\s+/g," ").toLowerCase();
@@ -6448,12 +6466,15 @@ function COMCScannerPanel(props) {
     var title = String(p.rawSet || "");
     if (!/\btyler\s+black\b/i.test(title) || !p.year) return null;
     delete p.matchReview;
+    delete p.matchOptions;
     function review(reason){p.matchReview=reason;return null;}
     if (/\b(?:lots?|bundle|reprint|replica|facsimile|custom|digital|pick your|you pick|choose your|set builder|break spots?)\b/i.test(title)) return review("Check listing type");
     if (/\b(?:\d+\s*cards\b|\d+\s*x\b|x\d+|multi[\s-]*card|pair|duo|rookie\s*(?:&|and|\+)\s*rookie debut)\b/i.test(title.replace(/\b20\d\d\b/g,"").replace(/\b(?:1|one)\s+card\b/ig," "))) return review("Check listing quantity");
     var numbers = new Set((title.match(/\b(?:US(?:CS?)?-?\d{2,4}|BDC?-?200)\b/ig)||[]).map(number));
     if(numbers.size>1)return review("Multiple card numbers");
-    var debut=/\b(?:rookie|mlb|rc)\s+debut\b/i.test(title), printed=number(p.cardNo||p.cardNoClean);
+    var debut=/\b(?:rookie|mlb|rc)\s+debut\b/i.test(title) ||
+      (p.year==="2024" && /\bupdate\b/i.test(title) && /\bdebut\b/i.test(title) && !/\bpro\s+debut\b/i.test(title));
+    var printed=number(p.cardNo||p.cardNoClean);
     if(debut && p.year==="2024" && /^(?:us144|usc174|uscs144)$/.test(printed))return review("Debut conflicts with the card number");
     if (p.serial && p.printRun && (+p.serial<1 || +p.serial>+p.printRun)) return review("Check serial number");
     var plate=window.CollectionScanner.plateMatch(p,cards,HIDDEN_DUPES);
@@ -6470,6 +6491,8 @@ function COMCScannerPanel(props) {
         .replace(/\bgolden mirror(?: image)?(?: variation)?\b/g,"golden mirror")
         .replace(/\bbowman['’]s\b/g,"bowmans").replace(/\btopps tier\s*1\b/g,"topps tier one")
         .replace(/\bcosmic chrome\b/g,"chrome cosmic").replace(/\bbowman chrome draft\b/g,"bowman draft chrome")
+        .replace(/\bbowman draft chrome sapphire\b/g,"bowman draft sapphire").replace(/\bsapphire edition\b/g,"sapphire")
+        .replace(/\b(prizm|crystal)s\b/g,"$1")
         .replace(/\bray[\s-]*wave\b/g,"raywave").replace(/\bx[\s-]*fractors?\b/g,"xfractor")
         .replace(/\blava[\s-]*lamp\b/g,"lavalamp").replace(/\bmini[\s-]*diamonds?\b/g,"minidiamond")
         .replace(/\b(?:autographs?|autos?|au|signatures?|signed)\b/g,"auto")
@@ -6480,11 +6503,24 @@ function COMCScannerPanel(props) {
     function number(value){return String(value || "").toLowerCase().replace(/[^a-z0-9]/g,"");}
     function contains(hay,needle){return !!needle && (" "+hay+" ").includes(" "+needle+" ");}
     var raw = words(title.replace(/\btyler\s+black\b/ig," ").replace(/(?:#\s*)?\b\d+\s*\/\s*\d+\b|#?\s*\/\s*\d+\b/g," "));
+    // Keep release-specific synonyms local. A Prizm in another set is not a Holo.
+    if (p.year==="2022" && contains(raw,"pro debut")) raw=raw.replace(/\bcarolina mudcats\b/g," ");
+    if (p.year==="2024" && contains(raw,"prospect edition")) raw=raw.replace(/\bprizm\b/g,"holo");
+    if (p.year==="2024" && contains(raw,"topps update")) raw=raw.replace(/\bghosts?(?: foil)?\b/g,"holiday ghosts");
+    if (p.year==="2026" && printed==="us138") raw=raw.replace(/\bsandglitter foil\b/g,"sandglitter");
     if (/\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title) && !/\b(?:artist|press|photographer['’]?s) proof\b/i.test(title) && !/\b(?:unsigned|signed|auto|autographed|autograph)\b/i.test(title))return review("Verify proof signature and finish");
     var isProof = /\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title.replace(/\b(?:artist|press|photographer['’]?s) proof\b/ig,""));
     var explicitOne=/\b(?:superfractor|foilfractor|printing plate)\b/.test(raw);
     if(explicitOne && p.printRun && +p.printRun!==1) return review("Conflicting print run");
     var cardNo = number(p.cardNo || p.cardNoClean), run = String(p.printRun || (explicitOne?"1":""));
+    // The 1989 silver-pack insert is filed under Update. Sellers sometimes
+    // drop the T in T89CU-91. Require the matching design, colour and run.
+    if (p.year==="2024" && /^t?89cu91$/.test(cardNo) && run==="99" && !isProof &&
+        contains(raw,"topps") && contains(raw,"update") && contains(raw,"green") && contains(raw,"mojo") &&
+        !/\b(?:sapphire|bowman|archives|heritage|cosmic|finest|stadium|gilded|inception|platinum)\b/.test(raw)) {
+      cardNo="t89cu91";
+      raw=raw.replace(/\btopps chrome update\b/,"topps update chrome").replace(/\bmojo\b/,"chrome refractor");
+    }
     // A stated debut can identify the number. Missing "debut" cannot.
     if (!cardNo && debut && p.year==="2024" && !/\b(?:sapphire|auto|swatch)\b/.test(raw)) {
       if(contains(raw,"topps chrome update")) cardNo="usc124";
@@ -6496,7 +6532,12 @@ function COMCScannerPanel(props) {
         !window.CollectionScanner.plateInfo(c.cardSet).plate && (!isProof || window.CardCatalog.getInfo(c).verification!=="unverified");
     });
 
-    if (!available.length) return isProof ? review("Verify proof finish and signature") : null;
+    if (!available.length) {
+      if (isProof) return review("Verify proof finish and signature");
+      if (cardNo && cards.some(c=>number(c.cardNumber)===cardNo && cardYear(c)!==String(p.year)))
+        return review("Year conflicts with #"+(p.cardNo || p.cardNoClean));
+      return null;
+    }
     var productRank = available.map(function(c){
       var product = words(c.product.replace(/^\d{4}\s+/,""));
       var alias="";
@@ -6505,6 +6546,8 @@ function COMCScannerPanel(props) {
         else if(contains(raw,"chrome update"))alias="chrome update";
       }
       if(product==="topps update" && /^us(?:144|150|138)$/.test(cardNo) && contains(raw,"update") && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic)\b/.test(raw))alias="update";
+      if(product==="topps update" && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic|bowman|finest|stadium|gilded|inception|platinum)\b/.test(raw) &&
+         (cardNo==="89us11" && contains(raw,"1989") || cardNo==="us138" && p.year==="2026" && contains(raw,"sandglitter")))alias="topps";
       return {card:c,product:contains(raw,product)?product:alias||product,rank:contains(raw,product)?100+product.length:(alias?85:words(p.product)===product?70:0)};
     });
     var highest = Math.max.apply(null,productRank.map(function(c){return c.rank;}));
@@ -6528,9 +6571,17 @@ function COMCScannerPanel(props) {
       var c=entry.card, rest=(" "+raw+" ").replace(" "+entry.product+" "," ").trim();
       var n=words(c.cardNumber); if(n) rest=(" "+rest+" ").replace(" "+n+" "," ").trim();
       var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base"), variantWords=new Set(variant.split(" "));
+      if (c.product==="2024 Topps Update" && c.cardNumber==="89US-11" && titleWords.has("1989")) {
+        titleWords.add("35th"); titleWords.add("anniversary");
+      }
+      if (c.product==="2024 Topps Heritage" && run==="75" && titleWords.has("chrome")) titleWords.delete("border");
+      // The Metal Draft base autograph checklist labels only the finish.
+      var metalAuto=c.product==="2021 Leaf Metal Draft" && c.cardNumber==="BA-TB1" && !isProof;
+      if (metalAuto && titleWords.has("crystal")) titleWords.delete("auto");
       if(entry.product==="topps pristine" && titleWords.has("auto")) titleWords.add("pristine");
-      var stated=Array.from(titleWords).filter(function(w){return marker.test(w);});
-      var contrad=stated.some(function(w){return !variantWords.has(w);});
+      var stated=Array.from(titleWords).filter(function(w){return marker.test(w) || w==="lava";});
+      var contrad=stated.some(function(w){return !variantWords.has(w);}) ||
+        (metalAuto && /\b(?:unsigned|non auto|no auto|nonauto)\b/.test(rest));
       if(/\b(?:mini|short print|sp|ssp|image variation|photo variation|variation|parallel|error|negative)\b/.test(rest) && !run && !stated.length && !/\b(?:mini|short print|sp|ssp|variation|negative)\b/.test(variant))contrad=true;
       if((variant==="base" || !variant) && (/\b(?:sp|ssp|parallel|error|short print|colored|coloured|foil|rainbow)\b/.test(rest) || /\b\w+(?:foil|fractor|glitter)\b/.test(rest)))contrad=true;
       if(isProof && window.CardCatalog.getInfo(c).signature!== (/\bunsigned\b/i.test(title)?"unsigned":/\b(?:auto|autographed|signed|autograph)\b/i.test(title)?"signed":"unknown"))contrad=true;
@@ -6568,13 +6619,18 @@ function COMCScannerPanel(props) {
         return {card:selected.card,score:100};
       return review("Verify the exact 1/1 finish");
     }
-    if(run==="1"||isProof)return review("Verify the exact finish");
+    if(run==="1"||isProof)return review(isProof ? "Proof finish unclear" : "1/1 finish unclear");
     if(selected && run!=="1" && (run || !selected.card.copies || selected.full) &&
        (cardNo || new Set(pool.map(function(r){return number(r.card.cardNumber);})).size===1 || selected.full && full.length===1 && selected.specificity>0)) {
       return {card:selected.card,score:100};
     }
-    if(!plausible.length) return review("Title conflicts with the available variants");
-    p.matchReview="Check the exact variant";
+    if(!plausible.length) return review(run ? "No matching finish /"+run : "Finish conflicts with the checklist");
+    var choices=full.length>1 ? full : plausible;
+    if(choices.length<=8) p.matchOptions=choices.map(r=>r.card.id);
+    var possibleNumbers=Array.from(new Set(choices.map(r=>r.card.cardNumber)));
+    var finishes=Array.from(new Set(choices.map(r=>r.card.cardSet||"Base")));
+    p.matchReview=!cardNo && possibleNumbers.length===2 ? "#"+possibleNumbers.join(" or #") :
+      finishes.length===2 ? finishes.join(" or ") : "Finish unclear";
     var suggestion=matchEbayByTitleScan(p,plausible.map(function(r){return r.card;}));
     return suggestion ? Object.assign({},suggestion,{score:80}) : null;
   }
@@ -7390,11 +7446,11 @@ function COMCScannerPanel(props) {
     return showMarketRows ? groupScanOffers(parsed,ebayBlocked) : [];
   },[showMarketRows,parsed,ebayBlocked,scanPage,scanCurrency]);
   var hiddenOffers=parsed.length-shopVisible.reduce(function(n,g){return n+g.offers.length;},0);
-  var shopNeed=[],shopOwn=[],shopTransit=[],shopNoMatch=[],shopReview=[],shopBoth=0;
+  var shopNeed=[],shopOwn=[],shopTransit=[],shopNoMatch=[],shopBoth=0;
   shopVisible.forEach(function(group){
     var r=group.lead.item;
     if(!r.match || r.match.score<90 || r.match.variantMismatch){
-      (r.match || r.parsed.matchReview ? shopReview : shopNoMatch).push(group);return;
+      shopNoMatch.push(group);return;
     }
     var state=scanState(r.match.card);
     if(state.owned && state.inTransit)shopBoth++;
@@ -7402,7 +7458,7 @@ function COMCScannerPanel(props) {
     if(state.inTransit)shopTransit.push(group);
     if(!state.owned&&!state.inTransit)shopNeed.push(group);
   });
-  var shopUnblocked=({need:shopNeed,own:shopOwn,transit:shopTransit,review:shopReview,nomatch:shopNoMatch})[shopFilter] || shopVisible;
+  var shopUnblocked=({need:shopNeed,own:shopOwn,transit:shopTransit,nomatch:shopNoMatch})[shopFilter] || shopVisible;
   var pt130FSCount = mode==="130pt" ? shopVisible.filter(function(g){return g.lead.kind!=="sold";}).length : 0;
   var pt130SoldCount = mode==="130pt" ? shopVisible.length-pt130FSCount : 0;
   if (mode==="130pt" && pt130Filter!=="all") {
@@ -7444,7 +7500,7 @@ function COMCScannerPanel(props) {
     return {
       product: c ? c.product.replace(/^\d{4}\s*/, "") : p.product || "",
       cardNo: c ? c.cardNumber : p.cardNo || p.cardNoClean || "",
-      variant: c ? c.cardSet || "Base" : p.matchReview ? p.rawSet : p.variant || p.rawSet || "Review",
+      variant: c ? c.cardSet || "Base" : p.rawSet || p.variant || "Unmatched",
       run: p.printRun || (c && c.copies) || ""
     };
   }
@@ -7705,8 +7761,7 @@ function COMCScannerPanel(props) {
             <button onClick={function(){setScanCardNo("");setShopFilter("need");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "need" ? "bg-green-600 text-white" : "bg-gray-700 text-gray-300")}>Need ({shopNeed.length})</button>
             <button onClick={function(){setScanCardNo("");setShopFilter("own");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "own" ? "bg-blue-600 text-white" : "bg-gray-700 text-gray-300")}>Owned ({shopOwn.length})</button>
             <button onClick={function(){setScanCardNo("");setShopFilter("transit");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "transit" ? "bg-blue-600 text-white" : "bg-gray-700 text-gray-300")}>In Transit ({shopTransit.length})</button>
-            <button onClick={function(){setScanCardNo("");setShopFilter("nomatch");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "nomatch" ? "bg-red-600 text-white" : "bg-gray-700 text-gray-300")}>No DB ({shopNoMatch.length})</button>
-            <button onClick={()=>{setScanCardNo("");setShopFilter("review");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold "+(shopFilter==="review"?"bg-amber-400 text-slate-950":"bg-amber-950 text-amber-200")}>Review ({shopReview.length})</button>
+            <button onClick={()=>{setScanCardNo("");setShopFilter("nomatch");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold "+(shopFilter==="nomatch"?"bg-amber-400 text-slate-950":"bg-gray-700 text-gray-300")}>Unmatched ({shopNoMatch.length})</button>
             <button onClick={function(){setScanCardNo("");setShopFilter("all");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "all" ? "bg-gray-500 text-white" : "bg-gray-700 text-gray-300")}>All ({shopVisible.length})</button>
             {mode === "130pt" && pt130FSCount > 0 && <React.Fragment>
               <span className="text-gray-600 mx-0.5">|</span>
@@ -7896,11 +7951,12 @@ function COMCScannerPanel(props) {
                     }
                     var isPriceDrop = hasPriceDrop && !seenDrops[origIdx];
                     var fields = scanColumns(item);
-                    // Unmatched proof titles stay under Review and never become a regular 1/1.
+                    // Unmatched proof titles remain separate from regular 1/1s.
                     var proofRow = window.MODE === "tb" && (isExact ? window.CardCatalog.isProof(m.card) :
                       window.CardCatalog.isProof({product:p.product,cardSet:[p.variant,p.rawSet].filter(Boolean).join(" ")}) ||
                       /\b(?:pre[\s-]*prod(?:uction)?|PPP)\b/i.test(p.rawSet||""));
-                    var status = !isExact ? "Review" : matchedState.owned && matchedState.inTransit ? "Both" :
+                    var reason = !isExact && (p.matchReview || (m ? "Finish unclear" : "No checklist match"));
+                    var status = !isExact ? "Unmatched" : matchedState.owned && matchedState.inTransit ? "Both" :
                       isNeed ? "Need" : matchedState.owned ? "Owned" : "Transit";
                     var badge = isPriceDrop ? "↓ Price" : isApplied ? "Added" : hasBid ? "Bid placed" :
                       isWatching ? "Watching" : isActiveTarget ? "Target" : status;
@@ -7909,12 +7965,12 @@ function COMCScannerPanel(props) {
                     var kind = offer.kind;
                     var listingUrl = isExp && window.TrackerMarket.safeUrl(p.itemUrl || p.url || p.sourceUrl);
                     var price = parsedMoney(p,scanPrice.amount);
-                    var summary = [proofRow && "PROOF",p.year,fields.product,fields.cardNo,fields.variant,fields.run && "/"+fields.run,status,price].filter(Boolean).join(" · ");
+                    var summary = [proofRow && "PROOF",p.year,fields.product,fields.cardNo,fields.variant,fields.run && "/"+fields.run,status,reason,price].filter(Boolean).join(" · ");
                     var extraShipping = !scanPrice.includesShipping && scanPrice.amount != null && (p.source==="eBay" || p.shipping) && p.priceBasis !== "order_total";
                     return (
                       <React.Fragment key={origIdx}>
                         <tr className="scan-row" data-open={!!isExp} data-child={child} data-group={groupOpen} onClick={function(){toggleExpand(origIdx);}}>
-                          <td className="sc-status" title={badge+" · "+status} style={{color:shade}}>
+                          <td className="sc-status" title={reason || status} style={{color:shade,fontSize:!isExact?"9px":undefined}}>
                             <span className="sc-indicator" aria-hidden="true"></span><span className="sc-label">{badge}</span>
                           </td>
                           <td className="sc-price" title={window.TrackerMarket.kindLabel(kind)+" · "+scanPrice.detail}>
@@ -7942,7 +7998,7 @@ function COMCScannerPanel(props) {
                               {proofRow && <strong className="rounded bg-violet-800 px-1 text-[10px] leading-4 text-white">PROOF</strong>}
                               {p.graded && <span className="text-pink-300">{p.graded}</span>}
                               {p.isAuto && !/auto|signature/i.test(fields.variant) && <span className="text-amber-300">AU</span>}
-                              <span className="sc-variant"><bdi dir="ltr">{fields.variant}</bdi></span>
+                              <span className="sc-variant"><bdi dir="ltr">{reason && <span className="text-amber-300">{reason} · </span>}{fields.variant}</bdi></span>
                               {isExact && sspBadge(m.card.cardSet)}
                               {isExact && p.rawSet && p.rawSet!==fields.variant &&
                                 <span className="sc-listing">{p.seller && p.seller!==p.source && p.seller+" · "}{p.rawSet}</span>}
@@ -7961,7 +8017,7 @@ function COMCScannerPanel(props) {
                               <div>
                                 <div className="text-slate-100">{proofRow && <b className="mr-1 text-violet-200">PROOF · </b>}{p.rawSet}</div>
                                 {isExact ? <div className="text-sky-200">{proofTitleBadge(m.card)}{m.card.product} · #{m.card.cardNumber} · {m.card.cardSet || "Base"}{fields.run && " /"+fields.run} · {status==="Both"?"Owned + In Transit":status}{m.override?" · Pinned":""}</div>
-                                  : <div className="text-amber-300">{p.matchReview || "Choose a matching card"}</div>}
+                                  : <div className="text-amber-300">{reason}</div>}
                                 <div className="scan-meta">
                                   <span>{window.TrackerMarket.kindLabel(kind)} {parsedMoney(p)}</span>
                                   {scanPrice.detail && <span>{scanPrice.detail}</span>}

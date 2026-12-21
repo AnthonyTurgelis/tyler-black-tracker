@@ -1,0 +1,114 @@
+// Run with node --test tests/tyler-ebay-clipboard.test.cjs
+// Exercise the shipped scanner against the shipped catalogue, without a login or writes.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const source = fs.readFileSync(path.join(__dirname, "../tracker.jsx"), "utf8");
+const browser = {
+  MODE: "tb", CardCatalog: require("../catalog-utils"), CollectionScanner: require("../scanner-utils"),
+  ScanCurrency: require("../scan-currency"), TrackerMarket: require("../market-utils")
+};
+for (const name of ["catalog-2026.js","catalog-corrections.js"]) {
+  const script = fs.readFileSync(path.join(__dirname,"..",name), "utf8");
+  new Function("window",script)(browser);
+}
+// tracker.jsx ships directly to Babel in the browser. Use just the JS functions here.
+function part(start, end) {
+  const i = source.indexOf(start), j = source.indexOf(end,i);
+  assert.ok(i >= 0 && j > i, start);
+  return source.slice(i,j);
+}
+const scanner = new Function("window",[
+  'var multiSubject=false, scanCurrency="UNKNOWN", scanRoster={}, COMC_OVERRIDES={}, scanPage={};',
+  part("const RAW_DATA =", "var TCDB_PLAYER"),
+  part("function cardYear(card)", "// getCardQty"),
+  part("let TB_ALL_CARDS", "// Every collection uses"),
+  part("const TB_HIDDEN_DUPES", "let HIDDEN_DUPES"),
+  "const HIDDEN_DUPES=TB_HIDDEN_DUPES;",
+  "const cards=ALL_CARDS.filter(c=>!c.archived && !c.isTestCard && !c.checklistAliasOf && !HIDDEN_DUPES.has(c.id) && !c.unresolvedPlate);",
+  part("function cardHasAutograph(card)", "function CatalogScopeSelect"),
+  part("function subjectNames(text)", "var updateCardDetail = props.updateCardDetail"),
+  part("function parsedCurrency(p)", "function recordPrice("),
+  part("function pinKey(p)", "function openAddForm("),
+  part("var EBAY_NOT_TB", "function parseEbayLine("),
+  part("var PRODUCT_MAP", "function matchTylerComc("),
+  part("var VARIANT_NORMALIZE", "var OTHER_TYLERS"),
+  part("function matchTylerEbay(", "function parseCSV(text)"),
+  part("function detectMode(text)", "/* --- TCDB COLLECTION PARSER"),
+  part("function runEbayScan(", "function runComcScan("),
+  "let rows; function finishScan(value){ rows=value; }",
+  "function setMode(){} function setRawInput(){} function setImportMessage(){}",
+  "return {detectMode, parseEbayClipboard, groupScanOffers, replay(input){scanPage=window.ScanCurrency.pageEvidence(input); runEbayScan(input,true);return rows;}};"
+].join("\n"))(browser);
+const title = "2024 Topps Update Tyler Black #US150 Gold 12/2024";
+const detail = "Pre-Owned\nC $6.25\nBuy It Now\n+C $1.25 delivery\nLocated in United States";
+const label = "Opens in a new window or tab";
+const exact = r => r.match && r.match.score>=90 && !r.match.variantMismatch ? r.match.card.id : null;
+
+test("image counters, search headings and unrelated listings create no rows",()=>{
+  const page = ["Results","200 results for tyler black",title+" Image 1 of 3","",title,detail,
+    "2012 Missouri Wrestling Revival Tyler Black #10",detail,
+    "2024 Topps Update Tyler Black #US144", "Pre-Owned","C $2.50","0 bids","Free delivery",
+    "Recently viewed items",title,detail].join("\r\n");
+  assert.equal(scanner.detectMode(page),"ebay");
+  const rows = scanner.replay(page);
+  assert.deepEqual(rows.map(exact),[1329,1299]);
+  assert.deepEqual(rows.map(r=>[r.parsed.currency,r.parsed.totalPrice,r.parsed.kind]),
+    [["CAD","7.50","asking"],["CAD","2.50","current_bid"]]);
+  assert.equal(rows[0].parsed.serial,"12");
+  assert.equal(rows[0].parsed.rawSet,title);
+});
+test("mixed clipboard formats keep separate offers and lead with cheapest delivered price",()=>{
+  for (const caption of [title, title+" "+label, title+"\n"+label, title+" Image 1 of 2\n"+title,
+    title+" Image 1 of 2\n"+title+label, title+"\nImage 1 of 2\n"+title]) {
+    const rows = scanner.replay([caption,detail,title,detail.replace("6.25","4.00")].join("\n"));
+    assert.deepEqual(rows.map(exact),[1329,1329]);
+    const groups = scanner.groupScanOffers(rows,{});
+    assert.equal(groups.length,1);
+    assert.equal(groups[0].count,2);
+    assert.equal(groups[0].lead.quote.amount,5.25);
+    assert.equal(scanner.groupScanOffers(rows,{[title]:true}).length,0);
+  }
+  const purchase=scanner.parseEbayClipboard([title,"$4.00","12/12/2026","123-456-789","","USD","1"].join("|"));
+  assert.equal(purchase[0].recordType,"purchase");
+});
+test("release aliases retain card number, parallel, auto and print run",()=>{
+  const cases = [
+    ["2024 Topps Chrome Update Debut Prism Refractor",1158],
+    ["2024 Topps Chrome Update #USC174 Prism Refractor",1159],
+    ["2024 Topps Update Debut Silver Crackle Foilboard",1382],
+    ["2024 Topps Update 1989 Topps Baseball #89US-11",1301],
+    ["2024 Topps Update 1989 Topps Baseball Blue #89US-11",1303],
+    ["2024 Topps Chrome Update #89CU91 Green Mojo /99",1307],
+    ["2024 Donruss Optic Rated Prospects Blue Velocity Prizm",731],
+    ["2024 Donruss Optic Purple Prizm Signatures 2/49 Auto",717],
+    ["2024 Panini Prospect Edition Red Ice Prizm #111",943],
+    ["2024 Topps Update Ghost Foil #US144",1344],
+    ["2026 Topps #US138 Sandglitter Foil",2004],
+    ["2024 Topps Heritage High Number Chrome Border 21/75",1222],
+    ["2024 Bowman Chrome Sapphire Yellow /75 #63",682],
+    ["2021 Bowman Chrome Draft Sapphire #BDC-200",68],
+    ["2022 Topps Pro Debut Carolina Mudcats #PD-180",488],
+    ["2021 Leaf Metal Draft Silver Crystals #BA-TB1 Auto",200],
+    ["2024 Topps Chrome Update Sapphire #USCS144",1192]
+  ];
+  const rows = scanner.replay(cases.map(([t])=>"Tyler Black / "+t+"\n"+detail).join("\n"));
+  assert.deepEqual(rows.map(exact),cases.map(([,id])=>id));
+});
+test("ambiguous titles never receive a collection status",()=>{
+  const cases = ["2024 Topps Chrome Update Blue RayWave Refractor /150",
+    "2026 Topps Update Blue /150 #US138", "2024 Topps Update #US138 Rainbow Foil",
+    "2024 Topps Chrome Update #USC124 Green Lava Refractor /99",
+    "2024 Topps Chrome Update Debut #USC174", "2024 Topps Update #US144 Image Variation Rainbow Foil",
+    "2021 Panini Prizm Draft Picks 1/1 PSA Authentic Auto", "2021 Leaf Flash FF-TB1 Flash Forward Auto",
+    "2021 Leaf Metal Draft #BA-TB1 Silver Crystals Unsigned Proof 1/1",
+    "2021 Leaf Metal Draft #BA-TB1 Silver Crystals Unsigned",
+    "2024 Topps Update #US144 Gold /2024 Lot of 2"];
+  const rows = scanner.replay(cases.map(t=>t+" Tyler Black\n"+detail).join("\n"));
+  assert.equal(rows.length,cases.length);
+  for(const r of rows) assert.equal(exact(r),null,r.raw);
+  assert.deepEqual(rows[0].parsed.matchOptions,[1101,1102]);
+  assert.deepEqual(rows[1].parsed.matchOptions,[2016,2017]);
+  assert.match(rows[5].parsed.rawSet,/Image Variation/);
+});
