@@ -12,7 +12,7 @@ function legacyFunctions(names, values = {}) {
     acceptsSubject:title=>/tyler black/i.test(title),subjectNames:title=>/tyler black/i.test(title)?['Tyler Black']:[],
     parseEbayTitle:title=>({rawSet:title,source:'eBay',product:'Bowman',year:'2021',cardNo:'10'}),EBAY_NOT_TB:[],EBAY_SPORT_EXCLUDE:[],...values};
   vm.createContext(context);
-  for (const name of names) {
+  for (const name of ["acceptsEbayTitle", ...names]) {
     const start = source.indexOf('  function '+name+'(');
     assert.ok(start>0, name+' exists');
     const end = source.indexOf('\n  }\n', start)+5;
@@ -254,7 +254,7 @@ test('Tyler Black actual catalogue eBay clipboard to exact card ID integration',
   vm.createContext(ctx);
   vm.runInContext(vars+'\n'+hidden+'\nconst HIDDEN_DUPES=TB_HIDDEN_DUPES;',ctx);
   for(const n of ['cardYear','cardHasAutograph','listingHasAutograph'])vm.runInContext(extract(n,''),ctx);
-  for(const n of ['norm','wordsMatch','normVariant','variantAlternatives','parseEbayTitle','parseEbaySearchResults','parseEbayClipboard','matchEbayByTitleScan','matchTylerEbay','matchToCards','comcKey','pinKey'])vm.runInContext(extract(n),ctx);
+  for(const n of ['norm','wordsMatch','normVariant','variantAlternatives','parseEbayTitle','acceptsEbayTitle','parseEbaySearchResults','parseEbayClipboard','matchEbayByTitleScan','matchTylerEbay','matchToCards','comcKey','pinKey'])vm.runInContext(extract(n),ctx);
   const fixtures=[["2026 Topps Update #US138 Tyler Black Gold #/50","0.99","+$3.00 delivery",null],["Tyler Black - 2024 Bowman Chrome Refractor /499 #63 Rookie (RC) FREE SHIPPING!!","2.95","Free delivery",671],["2024 Panini Three And Two Baseball Tyler Black Patch Auto /10","10.00","+$5.63 delivery",null],["2021 BOWMAN CHROME DRAFT TYLER BLACK #CDA-TB 1st RC AUTO MILWAUKEE BREWERS","11.99","+$1.50 delivery",11],["2024 Topps Heritage #578 Tyler Black RC Milwaukee Brewers","1.49","Free delivery in 2-4 days",1215],["2024 Topps Chrome Update Auto Tyler Black #RA-TB Purple Speckle Ref /299 AU, RC","6.36$7.95","+$0.78 delivery",1089],["Topps 2022 Bowman Sterling Prospect Autographs Tyler Black #PA-TB Auto (RC)","4.99","+$1.36 delivery",464],["2021 Bowman Draft Chrome Tyler Black Auto 1st Bowman CDA-TB Milwaukee Brewers","13.49$14.99","+$1.36 delivery",11],["2026 Topps Update Series Tyler Black #US138 Black Sandglitter 10/10 Brewers SP","30.00","+$6.65 delivery",2036],["2022 Topps Bowman Chrome TYLER BLACK Mega Box Mojo Auto #BMA-TB","5.09$5.99","+$1.49 delivery",434],["2025 Topps Pristine - Autographs Tyler Black #PA-TB (AU)","5.00","+$1.36 delivery",1423],["Tyler Black 2025 Bowman Blue Auto #PRV-TB /150","9.00","Free delivery",1394],["2023 Donruss Tyler Black Blue Milwaukee Brewers","1.59","Free delivery",null],["TYLER BLACK - 2024 Topps Stadium Club - #177 - Red Foil - RC Brewers","0.99","+$1.99 delivery",1025],["2024 Stadium Club #177 Tyler Black Chrome Refractor","3.99","Free delivery",1014]];
   const paste='Deliver to 73099\n'+fixtures.map(([title,price,ship])=>title+' Opens in a new window or tab\nPre-Owned\n$'+price+'\nBuy It Now\n'+ship+'\nLocated in United States').join('\n');
   const rows=ctx.parseEbayClipboard(paste);
