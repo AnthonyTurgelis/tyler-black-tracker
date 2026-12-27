@@ -25,7 +25,7 @@
     [2008, "Diamante Foil", ""],
     [2009, "Pink Diamante Foil", ""],
     [2010, "Topps Logo Foil Pattern", ""],
-    [2011, "Cherry Blossom Foil", ""],
+    [2011, "Cherry Blossom Foil", "99"],
     [2012, "Silver Crackle", ""],
     [2013, "Gold", "2026"],
     [2014, "Purple Rainbow Foil", "250"],
@@ -136,8 +136,12 @@
       isRC: "",
       sourceUrl: sourceUrl,
       tcdbUrl: tcdbUrl,
-      sources: [tcdbUrl, sourceUrl, checklistUrl, parallelUrl, oddsUrl].filter(Boolean),
-      checkedAt: "2026-11-22"
+      sources: [tcdbUrl, sourceUrl, checklistUrl, parallelUrl, oddsUrl].concat(row[0] === 2011 ? [
+        "https://jp-next.topps.com/products/2026-topps-update-series-baseball-japan-edition",
+        "https://www.checklistinsider.com/2026-topps-update-japan-edition-baseball"
+      ] : []).filter(Boolean),
+      evidenceNotes: row[0] === 2011 ? "Japan Edition exclusive. Topps Japan confirms the Cherry Blossom parallel; Checklist Insider lists the complete Cherry Blossom /99 checklist including Tyler Black US138. TCDB independently identifies the exact card. Checklist-level print run; no individual copy serial or physical possession inferred." : "",
+      checkedAt: row[0] === 2011 ? "2026-12-27" : "2026-11-22"
     };
   });
 
