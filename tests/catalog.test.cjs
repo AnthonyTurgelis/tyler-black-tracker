@@ -21,7 +21,10 @@ test('2026 source manifest contains 49 distinct stable IDs and verified serial r
     assert.equal(additions.find(c=>c.cardSet===`${name} Diamante Foil`).copies,run);
   }
   assert.equal(additions.find(c=>c.cardSet==='Golden Mirror Variation').copies,'');
-  assert.equal(additions.filter(c=>!c.copies).length,13);
+  const cherry=additions.find(c=>c.id===2011);
+  assert.deepEqual([cherry.cardNumber,cherry.cardSet,cherry.copies],['US138','Cherry Blossom Foil','99']);
+  assert.ok(cherry.sources.some(url=>url.includes('japan-edition')));
+  assert.equal(additions.filter(c=>!c.copies).length,12);
 });
 
 test('proof detection does not misclassify released Proof parallels or printing plates', () => {

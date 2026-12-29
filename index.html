@@ -75,6 +75,17 @@
     .sc-toggle:focus-visible, .sc-title:focus-visible { outline:1px solid #83cbff; outline-offset:-1px; }
     .sc-title { display:flex; align-items:center; width:100%; height:22px; gap:6px; text-align:left; white-space:nowrap; overflow:hidden; }
     .sc-title > * { flex:none; }
+    .sc-main { display:flex; gap:4px; align-items:center; }
+    .sc-main .sc-title { flex:1; min-width:0; width:auto; }
+    .sc-quick { display:flex; align-items:center; gap:2px; flex:none; font-size:10px; font-weight:600; }
+    .sc-quick a, .sc-quick button { min-width:17px; padding:0 3px; text-align:center; border-radius:3px; line-height:18px; }
+    .sc-quick a { color:#a4d7ff; }
+    .sc-quick button { background:#253952; }
+    .sc-quick .sc-pick { background:#805321; color:#fff1bd; }
+    .sc-quick a:hover, .sc-quick button:hover, .sc-quick button[aria-pressed="true"] { background:#395877; color:white; }
+    @container (max-width:980px) { .sc-quick a { display:none; } }
+    @container (max-width:800px) { .sc-quick button:not(.sc-pick) { display:none; } }
+    @container (max-width:515px) { .sc-quick .sc-pick { line-height:23px; } .sc-title > span:not(.sc-variant) { display:none; } }
     .sc-title .sc-variant { overflow:hidden; text-overflow:ellipsis; min-width:0; flex:0 0 auto; max-width:100%; }
     .sc-title .sc-listing { color:#99acc4; overflow:hidden; text-overflow:ellipsis; flex:1 1 auto; min-width:0; }
     .sc-title .sc-listing::before { content:"·"; margin-right:6px; color:#63809d; }

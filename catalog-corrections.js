@@ -41,6 +41,18 @@
       return next;
     });
   }
+  // Public eBay photo references, separate from the checklist and owner pins.
+  // Keys omit the player's name. A title alone can only offer a preview.
+  root.TB_LISTING_PHOTOS = [
+    {item:"227680519460", card:1337, number:"US150", run:"499", photo:"1bgAAeSwKBBpkPng", imageSize:500,
+      key:"2024 topps update rc green crackle foilboard /499 - milwaukee"},
+    {item:"336967084947", card:1102, number:"USC174", run:"150", photo:"3W0AAeSwOftrMspE", imageSize:500,
+      key:"2024 topps chrome update blue raywave refractor /150 rookie rc 16n7"},
+    {item:"267884745765", card:701, number:"TA-BMS", run:"50", photo:"uLcAAeSwwZRrMsuZ",
+      key:"2024 bowman's best kyle manzardo nolan schanuel #ta-bms"},
+    {item:"147747958776", card:2, number:"BD-200", run:"", photo:"T7sAAeSwTLxrMyh6", signedBase:true,
+      key:"autograph 2021 bowman card auto milwaukee brewers wright state"}
+  ];
   root.TB_CARD_CORRECTIONS = corrections;
   root.applyTylerCatalogueCorrections = apply;
   if (typeof module !== "undefined" && module.exports) module.exports = {corrections:corrections,apply:apply};

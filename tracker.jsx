@@ -4584,7 +4584,7 @@ function COMCScannerPanel(props) {
       var kind=parsedPriceKind(p), currency=parsedCurrency(p);
       var quote=window.TrackerMarket.scanPrice(p,currency);
       var exact=match && match.score>=90 && !match.variantMismatch && match.card && match.card.id!=null;
-      var eligible=exact && kind!=="purchase" && p.kind!=="purchase" && !p.needsSourceReview && (!p.matchReview || match.override);
+      var eligible=exact && !p.signedBase && kind!=="purchase" && p.kind!=="purchase" && !p.needsSourceReview && (!p.matchReview || match.override);
       // Keep historical sales separate from live offers. A bid remains
       // labelled Bid even when it is the cheapest offer.
       var family=eligible ? JSON.stringify([p.source,match.card.id,kind==="sold"?"sold":"live"]) : null;
@@ -4620,7 +4620,7 @@ function COMCScannerPanel(props) {
   // in the copy inventory, never in this public market-history key.
   function recordPrice(cardId, price, source, title, batchPH, evidence) {
     var p = evidence || {};
-    if (!pricingEnabled || p.matchReview || !cardId || !price || p.recordType === "purchase" || p.kind === "purchase" || (p.priceBasis && p.priceBasis !== "item") || p.needsSourceReview) return;
+    if (!pricingEnabled || p.matchReview || p.signedBase || !cardId || !price || p.recordType === "purchase" || p.kind === "purchase" || (p.priceBasis && p.priceBasis !== "item") || p.needsSourceReview) return;
     if (ebayBlocked[(p.rawSet||"").trim()]) return;
     var card = CARD_BY_ID[cardId];
     var pk = card ? priceKey(card) : String(cardId);
@@ -4722,6 +4722,7 @@ function COMCScannerPanel(props) {
   }
 
   function openAddForm(origIdx) {
+    setShowAddDbForm(false);
     if (addingIdx === origIdx) { setAddingIdx(null); return; }
     var item = parsed[origIdx];
     if (!item) return;
@@ -4841,6 +4842,9 @@ function COMCScannerPanel(props) {
     if (!multiSubject && candidateCard.checklistAliasOf) candidateCard=CARD_BY_ID[candidateCard.checklistAliasOf];
     // Save persistent override so this match survives repaste
     var item = parsed[origIdx];
+    if (!item || !item.parsed || !candidateCard) return;
+    var picked=Object.assign({},item.parsed);
+    delete picked.matchReview; delete picked.matchOptions;
     if (multiSubject && item && subjectNames((item.parsed.rawSet || "") + " " + (item.parsed.description || "")).indexOf(window.CollectionScanner.subject(candidateCard,scanRoster)) < 0) { setImportMessage("The selected card belongs to a different player."); return; }
     if (item && item.parsed && item.parsed.recordType !== "purchase") {
       var ck = pinKey(item.parsed);
@@ -4880,14 +4884,12 @@ function COMCScannerPanel(props) {
       // Record current listing price under the correct (new) card
       var listingPrice = item.parsed.price;
       if (listingPrice && candidateCard) {
-        recordPrice(candidateCard.id, listingPrice, item.parsed.source || (mode === "shop" ? "COMC" : mode === "ebay" ? "eBay" : mode === "sportlots" ? "SportLots" : mode === "whatnot" ? "Whatnot" : mode === "130pt" ? "130point" : "Unknown"), item.parsed.rawSet || item.raw || "", null, item.parsed);
+        recordPrice(candidateCard.id, listingPrice, item.parsed.source || (mode === "shop" ? "COMC" : mode === "ebay" ? "eBay" : mode === "sportlots" ? "SportLots" : mode === "whatnot" ? "Whatnot" : mode === "130pt" ? "130point" : "Unknown"), item.parsed.rawSet || item.raw || "", null, picked);
       }
     }
     // A picked match must group and display just like a pinned match on replay.
     var updatedParsed = parsed.map(function(r, ri) {
       if (ri === origIdx) {
-        var picked=Object.assign({},r.parsed);
-        delete picked.matchReview; delete picked.matchOptions;
         return { parsed: picked, match: { card: candidateCard, score: 100, override:picked.recordType!=="purchase" }, raw: r.raw };
       }
       return r;
@@ -5419,7 +5421,7 @@ function COMCScannerPanel(props) {
         }
         if (/^Buy It Now/.test(jl)) { listingType = listingType || "bin"; continue; }
         if (/^or Best Offer/.test(jl)) { if (!listingType) listingType = "best_offer"; continue; }
-        if (/^(?:delivery|shipping|postage)\s*:/i.test(jl) || /(?:delivery|shipping|postage)(?:\s+estimate)?$/i.test(jl) || /^free\s+(?:delivery|shipping|postage)\b/i.test(jl)) {
+        if (/^(?:delivery|shipping|postage)\s*:/i.test(jl) || /(?:delivery|shipping|postage)(?:\s+estimate|\s+in\s+\d+(?:[-–]\d+)?\s+(?:business\s+)?days?)?$/i.test(jl) || /^free\s+(?:delivery|shipping|postage)\b/i.test(jl)) {
           if (/\bfree\b/i.test(jl)) { shipping = "Free"; shippingNum = 0; }
           else { var sm2 = window.ScanCurrency.parseMoney(jl); if (sm2 && sm2.amount != null && !sm2.conflict) { shipping = jl; shippingNum = sm2.amount; shippingCurrency = sm2.currency; } }
           continue;
@@ -5492,22 +5494,26 @@ function COMCScannerPanel(props) {
       // separate sellers, prices, actual serials and image variations survive.
       input=input.replace(/^[ \t]*[\d,.]+\+?[ \t]+results?[ \t]+for[ \t]+[^\n]*/gim,"")
         .replace(/(?:^|[ \t]+)Image[ \t]+\d+[ \t]+of[ \t]+\d+(?=[ \t]*(?:Opens in a new window or tab)?[ \t]*$)/gim,"");
-      var lines=input.split("\n"), last="";
-      input=lines.filter(function(line){
+      // Fold only adjacent title captions. Keep the linked version, so an
+      // unrelated result without a year still terminates the preceding offer.
+      var lines=[], last="";
+      input.replace(/[ \t]*\n?[ \t]*opens in a new window or tab/ig," Opens in a new window or tab").split("\n").forEach(function(line){
         var t=line.trim().replace(/\s*Opens in a new window or tab\s*$/i,"").replace(/\s+/g," ").toLowerCase();
-        if(!t)return true;
-        if(t===last && acceptsSubject(t) && !/opens in a new window or tab/i.test(line))return false;
-        last=t; return true;
-      }).join("\n");
+        if(!t)return;
+        if(t===last && acceptsSubject(t)){
+          if(/Opens in a new window or tab/.test(line))lines[lines.length-1]=line;
+          return;
+        }
+        last=t; lines.push(line);
+      });
+      input=lines.join("\n");
       // A mixture of labelled and plain titles must not lose the plain offers.
       var labelled=(input.match(/opens in a new window or tab/ig)||[]).length;
       if(labelled){
-        var normalized=input.replace(/[ \t]*\n?[ \t]*opens in a new window or tab/ig," Opens in a new window or tab");
-        var bare=normalized.split("\n").some(function(line,i,ls){
-          return acceptsSubject(line)&&/\b20[12]\d\b/.test(line)&&!/Opens in a new window or tab/.test(line)&&
-            (!ls[i+1]||ls[i+1].replace(/Opens in a new window or tab/,"").trim()!==line.trim());
+        var bare=lines.some(function(line){
+          return acceptsSubject(line)&&/\b20[12]\d\b/.test(line)&&!/Opens in a new window or tab/.test(line);
         });
-        input=bare?normalized.replace(/ Opens in a new window or tab/g,""):normalized;
+        if(bare)input=input.replace(/ Opens in a new window or tab/g,"");
       }
     }
     var rows=window.CollectionScanner.ebayRows(parseEbayBlocks(input));
@@ -6501,15 +6507,26 @@ function COMCScannerPanel(props) {
     function contains(hay,needle){return !!needle && (" "+hay+" ").includes(" "+needle+" ");}
     var raw = words(title.replace(/\btyler\s+black\b/ig," ").replace(/(?:#\s*)?\b\d+\s*\/\s*\d+\b|#?\s*\/\s*\d+\b/g," "));
     // Keep release-specific synonyms local. A Prizm in another set is not a Holo.
-    if (p.year==="2022" && contains(raw,"pro debut")) raw=raw.replace(/\bcarolina mudcats\b/g," ");
+    raw=raw.replace(/\bcarolina mudcats\b/g," ").replace(/\bbowman baseball draft\b/g,"bowman draft")
+      .replace(/\btopps 20[12]\d update\b/g,"topps update").replace(/\b(?:triple|trio)\b/g,"trio");
+    if(p.year==="2021" && contains(raw,"bowman draft")) raw=raw.replace(/\basia mojo\b/g,"asia");
+    // The Invicta and Scouts base inserts are often advertised as refractors.
+    // Preserve every colour, pattern and serial for parallel matching.
+    if(p.year==="2022" && contains(raw,"bowman") && contains(raw,"invicta") && (!printed || printed==="bi21")) {
+      raw=raw.replace(/\bbowman draft chrome\b/g,"bowman chrome");
+      if(!printed)printed="bi21";
+    }
+    if(p.year==="2024" && (printed==="btp35" || /\bscouts? (?:s )?top 100\b/.test(raw)))
+      raw=raw.replace(/\bbowman chrome\b/g,"bowman");
     if (p.year==="2024" && contains(raw,"prospect edition")) raw=raw.replace(/\bprizm\b/g,"holo");
     if (p.year==="2024" && contains(raw,"topps update")) raw=raw.replace(/\bghosts?(?: foil)?\b/g,"holiday ghosts");
-    if (p.year==="2026" && printed==="us138") raw=raw.replace(/\bsandglitter foil\b/g,"sandglitter");
+    if (p.year==="2026" && (printed==="us138" || contains(raw,"topps update")))
+      raw=raw.replace(/\bsandglitter foil\b/g,"sandglitter").replace(/\bsilver crackle foil(?:board)?\b/g,"silver crackle");
     if (/\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title) && !/\b(?:artist|press|photographer['’]?s) proof\b/i.test(title) && !/\b(?:unsigned|signed|auto|autographed|autograph)\b/i.test(title))return review("Verify proof signature and finish");
     var isProof = /\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title.replace(/\b(?:artist|press|photographer['’]?s) proof\b/ig,""));
     var explicitOne=/\b(?:superfractor|foilfractor|printing plate)\b/.test(raw);
     if(explicitOne && p.printRun && +p.printRun!==1) return review("Conflicting print run");
-    var cardNo = number(p.cardNo || p.cardNoClean), run = String(p.printRun || (explicitOne?"1":""));
+    var cardNo = printed, run = String(p.printRun || (explicitOne?"1":""));
     // The 1989 silver-pack insert is filed under Update. Sellers sometimes
     // drop the T in T89CU-91. Require the matching design, colour and run.
     if (p.year==="2024" && /^t?89cu91$/.test(cardNo) && run==="99" && !isProof &&
@@ -6537,6 +6554,7 @@ function COMCScannerPanel(props) {
     }
     var productRank = available.map(function(c){
       var product = words(c.product.replace(/^\d{4}\s+/,""));
+      if (product==="pulse unlicensed") product="pulse";
       var alias="";
       if(product==="topps chrome update" && /^usc(?:124|174)$/.test(cardNo) && !/\b(?:sapphire|cosmic|bowman|finest|archives|heritage|gilded|stadium|platinum)\b/.test(raw)){
         if(contains(raw,"topps chrome"))alias="topps chrome";
@@ -6550,6 +6568,7 @@ function COMCScannerPanel(props) {
     var highest = Math.max.apply(null,productRank.map(function(c){return c.rank;}));
     if (!highest) {
       if(run==="1" || isProof)return review("Verify the set and finish");
+      if(!cardNo && contains(raw,"bowman") && contains(raw,"auto")) return review("Autograph set or card # missing");
       var suggestion=matchEbayByTitleScan(p,available);
       if(suggestion)p.matchReview="Check the release";
       return suggestion?Object.assign({},suggestion,{score:80}):null;
@@ -6567,16 +6586,37 @@ function COMCScannerPanel(props) {
     var ranked = pool.map(function(entry){
       var c=entry.card, rest=(" "+raw+" ").replace(" "+entry.product+" "," ").trim();
       var n=words(c.cardNumber); if(n) rest=(" "+rest+" ").replace(" "+n+" "," ").trim();
-      var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base"), variantWords=new Set(variant.split(" "));
-      if (c.product==="2024 Topps Update" && c.cardNumber==="89US-11" && titleWords.has("1989")) {
+      var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base").replace(/\btriple\b/g,"trio"), variantWords=new Set(variant.split(" "));
+      if (c.product==="2024 Topps Update" && c.cardNumber==="89US-11" && (titleWords.has("1989") || cardNo==="89us11")) {
         titleWords.add("35th"); titleWords.add("anniversary");
+      }
+      if ((c.product==="2022 Bowman Chrome" && c.cardNumber==="BI-21" ||
+           c.product==="2024 Bowman" && c.cardNumber==="BTP-35") && !run && !isProof) {
+        titleWords.add("bowman");
+        if (c.cardNumber==="BTP-35" && cardNo==="btp35") { titleWords.add("scouts"); titleWords.add("top"); }
+        if (c.cardNumber==="BI-21" && cardNo==="bi21") titleWords.add("invicta");
+        if (!c.copies) titleWords.delete("refractor");
+      }
+      if (c.product==="2021 Bowman Draft" && c.cardNumber==="CDA-TB" && titleWords.has("auto") &&
+          titleWords.has("chrome") && titleWords.has("wave") && run && run!=="1" && variantWords.has("refractor")) titleWords.add("refractor");
+      if (c.product==="2024 Panini National Treasures" && run==="25" && titleWords.has("holo") &&
+          contains(rest,"game gear") && titleWords.has("swatch") && (titleWords.has("dual") || titleWords.has("trio"))) titleWords.add("silver");
+      if (c.product==="2024 Bowman's Best" && cardNo==="tabms" && (run || /\b(?:gold|red|orange)\b/.test(rest))) {
+        titleWords.add("trio"); titleWords.add("auto");
+        if (variantWords.has("refractor")) titleWords.add("refractor");
+        // Each numbered triple autograph has a unique finish in this set.
+        if (run && pool.length===1) ["gold","red","orange"].forEach(function(w){
+          if(variantWords.has(w)) titleWords.add(w);
+        });
       }
       if (c.product==="2024 Topps Heritage" && run==="75" && titleWords.has("chrome")) titleWords.delete("border");
       // The Metal Draft base autograph checklist labels only the finish.
       var metalAuto=c.product==="2021 Leaf Metal Draft" && c.cardNumber==="BA-TB1" && !isProof;
       if (metalAuto && titleWords.has("crystal")) titleWords.delete("auto");
       if(entry.product==="topps pristine" && titleWords.has("auto")) titleWords.add("pristine");
-      var stated=Array.from(titleWords).filter(function(w){return marker.test(w) || w==="lava";});
+      var stated=Array.from(titleWords).filter(function(w){
+        return marker.test(w) || w==="lava" || (c.product==="2024 Panini National Treasures" && /^(?:dual|trio)$/.test(w));
+      });
       var contrad=stated.some(function(w){return !variantWords.has(w);}) ||
         (metalAuto && /\b(?:unsigned|non auto|no auto|nonauto)\b/.test(rest));
       if(/\b(?:mini|short print|sp|ssp|image variation|photo variation|variation|parallel|error|negative)\b/.test(rest) && !run && !stated.length && !/\b(?:mini|short print|sp|ssp|variation|negative)\b/.test(variant))contrad=true;
@@ -6584,6 +6624,7 @@ function COMCScannerPanel(props) {
       if(isProof && window.CardCatalog.getInfo(c).signature!== (/\bunsigned\b/i.test(title)?"unsigned":/\b(?:auto|autographed|signed|autograph)\b/i.test(title)?"signed":"unknown"))contrad=true;
       var required=Array.from(variantWords).filter(function(w){return w && !noise.test(w) && !/^\d+$/.test(w);});
       var full=!contrad && required.every(function(w){return titleWords.has(w);});
+      if(c.product==="2024 Bowman's Best" && cardNo==="tabms" && !run && !/\b(?:gold|red|orange)\b/.test(rest)) full=false;
       if(variant==="first card"){
         full=full&&contains(rest,"first card");
         if(full)required=["first","card"];
@@ -6626,7 +6667,8 @@ function COMCScannerPanel(props) {
     if(choices.length<=8) p.matchOptions=choices.map(r=>r.card.id);
     var possibleNumbers=Array.from(new Set(choices.map(r=>r.card.cardNumber)));
     var finishes=Array.from(new Set(choices.map(r=>r.card.cardSet||"Base")));
-    p.matchReview=!cardNo && possibleNumbers.length===2 ? "#"+possibleNumbers.join(" or #") :
+    p.matchReview=cardNo==="tabms" && !run && choices.length>1 ? "Triple auto · check serial" :
+      !cardNo && possibleNumbers.length===2 ? "#"+possibleNumbers.join(" or #") :
       finishes.length===2 ? finishes.join(" or ") : "Finish unclear";
     var suggestion=matchEbayByTitleScan(p,plausible.map(function(r){return r.card;}));
     return suggestion ? Object.assign({},suggestion,{score:80}) : null;
@@ -7192,10 +7234,38 @@ function COMCScannerPanel(props) {
     setShowInput(false);
   }
 
+  // Resolve known public listing photos by item ID. In text-only pastes
+  // sellers can reuse titles. Never save a title-only association as a pin,
+  // market price or inventory change. Keep it opt-in, scoped to this scan.
+  function ebayPhotoRows(rows, preview) {
+    var photos=window.MODE==="tb" && window.TB_LISTING_PHOTOS;
+    if(!photos || !photos.length) return rows;
+    function key(p){return String(p.rawSet||"").toLowerCase().replace(/\btyler\s+black\b/g," ").replace(/\s+/g," ").trim();}
+    var counts=new Map();
+    rows.forEach(function(r){var k=key(r.parsed); counts.set(k,(counts.get(k)||0)+1);});
+    return rows.map(function(row) {
+      var p=row.parsed;
+      if (p.source!=="eBay" || p.recordType!=="listing" || p.kind!=="asking" ||
+          row.match && (row.match.override || row.match.score>=90) || !/\btyler\s+black\b/i.test(p.rawSet)) return row;
+      var k=key(p);
+      var refs=photos.filter(ref=>ref.key===k && (p.itemId ? String(p.itemId)===ref.item : counts.get(k)===1));
+      if(refs.length!==1) return row;
+      var ref=refs[0], card=cards.find(c=>c.id===ref.card);
+      if(!card || card.archived || card.isTestCard || card.checklistAliasOf || card.cardNumber!==ref.number ||
+          String(card.copies||"")!==ref.run || (p.printRun && String(p.printRun)!==ref.run) ||
+          cardYear(card)!==String(p.year) || (p.matchOptions && !p.matchOptions.includes(card.id)))return row;
+      var photo={card:card,item:ref.item,signedBase:!!ref.signedBase,url:"https://i.ebayimg.com/images/g/"+ref.photo+"/s-l"+(ref.imageSize || 1600)+".webp"};
+      if(!p.itemId && !preview) return Object.assign({},row,{photoOption:photo});
+      var resolved=Object.assign({},p,{signedBase:photo.signedBase});
+      delete resolved.matchReview; delete resolved.matchOptions;
+      return {raw:row.raw,parsed:resolved,match:{card:card,score:100,photo:photo}};
+    });
+  }
   function runEbayScan(input, recheck) {
     var rows = parseEbayClipboard(input).map(function(p) {
       return {parsed:p, match:matchToCards(p), raw:p.rawSet};
     });
+    rows=ebayPhotoRows(rows,false);
     var receipts = rows.some(function(r){return r.parsed.recordType === "purchase" || r.parsed.kind === "purchase";});
     if (recheck) {
       // Re-evaluate the saved text with today's catalogue and inventory.
@@ -7455,6 +7525,13 @@ function COMCScannerPanel(props) {
     if(state.inTransit)shopTransit.push(group);
     if(!state.owned&&!state.inTransit)shopNeed.push(group);
   });
+  var photoCount=shopNoMatch.filter(g=>g.lead.item.photoOption).length;
+  function previewListingPhotos(){
+    var rows=ebayPhotoRows(parsed,true).map((r,i)=>parsed[i].photoOption && !ebayBlocked[(r.parsed.rawSet||"").trim()] ? r : parsed[i]);
+    setParsed(rows); setAddingIdx(null); setScanCardNo(""); setShopFilter("all");
+    setScanTags({auto:false,sn:false,graded:false});
+    setImportMessage("Showing photo matches for this scan only. No changes saved.");
+  }
   var shopUnblocked=({need:shopNeed,own:shopOwn,transit:shopTransit,nomatch:shopNoMatch})[shopFilter] || shopVisible;
   var pt130FSCount = mode==="130pt" ? shopVisible.filter(function(g){return g.lead.kind!=="sold";}).length : 0;
   var pt130SoldCount = mode==="130pt" ? shopVisible.length-pt130FSCount : 0;
@@ -7485,6 +7562,22 @@ function COMCScannerPanel(props) {
   });
   var scanCardNoButtons = Object.entries(scanCardNoCounts).sort(function(a, b) { return b[1] - a[1] || a[0].localeCompare(b[0]); });
 
+  // Keep the initial shortlist, but search the entire active checklist before paging results.
+  var pickerRows=[], pickerLimit=addForm.limit || 80;
+  if (addingIdx!=null && addForm.candidates) {
+    var terms=(addForm.textSearch||"").toLowerCase().split(/\s+/).filter(Boolean);
+    var wanted=(addForm.cardNoFilter||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+    var options=addForm.allCards || terms.length || wanted ? cards : addForm.candidates;
+    pickerRows=options.filter(function(c){
+      if (!multiSubject && (c.archived || c.isTestCard || c.checklistAliasOf || HIDDEN_DUPES.has(c.id))) return false;
+      var no=String(c.cardNumber||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+      if (wanted && no!==wanted) return false;
+      if (!terms.length) return true;
+      var text=[c.product,c.cardSet||"Base",c.cardNumber,no,c.copies?"/"+c.copies:"",c.player].join(" ").toLowerCase();
+      return terms.every(t=>text.includes(t.replace(/^#/,"")));
+    });
+  }
+
   // Sort shop results
   function toggleShopSort(col) {
     setShopSort(function(prev) {
@@ -7497,7 +7590,7 @@ function COMCScannerPanel(props) {
     return {
       product: c ? c.product.replace(/^\d{4}\s*/, "") : p.product || "",
       cardNo: c ? c.cardNumber : p.cardNo || p.cardNoClean || "",
-      variant: c ? c.cardSet || "Base" : p.rawSet || p.variant || "Unmatched",
+      variant: c ? (p.signedBase ? "Signed base" : c.cardSet || "Base") : p.rawSet || p.variant || "Unmatched",
       run: p.printRun || (c && c.copies) || ""
     };
   }
@@ -7760,6 +7853,8 @@ function COMCScannerPanel(props) {
             <button onClick={function(){setScanCardNo("");setShopFilter("transit");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "transit" ? "bg-blue-600 text-white" : "bg-gray-700 text-gray-300")}>In Transit ({shopTransit.length})</button>
             <button onClick={()=>{setScanCardNo("");setShopFilter("nomatch");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold "+(shopFilter==="nomatch"?"bg-amber-400 text-slate-950":"bg-gray-700 text-gray-300")}>Unmatched ({shopNoMatch.length})</button>
             <button onClick={function(){setScanCardNo("");setShopFilter("all");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (shopFilter === "all" ? "bg-gray-500 text-white" : "bg-gray-700 text-gray-300")}>All ({shopVisible.length})</button>
+            {photoCount>0 && <button className="text-[10px] px-1.5 py-0.5 rounded font-bold bg-cyan-900 text-cyan-100" onClick={previewListingPhotos}
+              title="Same title as a photographed eBay item. Preview in this scan only. No saved changes.">Use {photoCount} photo {photoCount===1?"match":"matches"}</button>}
             {mode === "130pt" && pt130FSCount > 0 && <React.Fragment>
               <span className="text-gray-600 mx-0.5">|</span>
               <button onClick={function(){setPt130Filter("sold");}} className={"text-[10px] px-1.5 py-0.5 rounded font-bold " + (pt130Filter === "sold" ? "bg-teal-600 text-white" : "bg-gray-700 text-teal-300")}>Sold ({pt130SoldCount})</button>
@@ -7771,7 +7866,7 @@ function COMCScannerPanel(props) {
             {shopFilter==="need" && shownNeed.length>0 && <span className="ml-auto text-[11px] text-yellow-300 tabular-nums" title="Totals use the lowest visible price in each group, including known shipping.">{shownVariants} variant{shownVariants===1?"":"s"} · {shownListings} listing{shownListings===1?"":"s"} · {scanPriceTotals(shownNeed)}</span>}
           </div>
           {/* Tag filters */}
-          <div className="flex items-center gap-1.5 px-2">
+          <div className="flex flex-wrap items-center gap-1.5 px-2 text-[10px] text-gray-300">
             <button onClick={function(){toggleScanTag("auto");}} className={"text-[10px] px-1.5 py-0.5 rounded border font-bold " + (scanTags.auto ? "bg-yellow-700 border-yellow-500 text-yellow-100" : "border-gray-700 text-gray-500 hover:text-yellow-300 hover:border-yellow-700")}>AU</button>
             <button onClick={function(){toggleScanTag("sn");}} className={"text-[10px] px-1.5 py-0.5 rounded border font-bold " + (scanTags.sn ? "bg-purple-700 border-purple-500 text-purple-100" : "border-gray-700 text-gray-500 hover:text-purple-300 hover:border-purple-700")}>SN</button>
             <button onClick={function(){toggleScanTag("graded");}} className={"text-[10px] px-1.5 py-0.5 rounded border font-bold " + (scanTags.graded ? "bg-pink-700 border-pink-500 text-pink-100" : "border-gray-700 text-gray-500 hover:text-pink-300 hover:border-pink-700")}>Graded</button>
@@ -7783,15 +7878,16 @@ function COMCScannerPanel(props) {
                 {scanCardNoButtons.map(function(entry){return <option key={entry[0]} value={entry[0]}>{entry[0]} ({entry[1]})</option>;})}
               </select>
             )}
-            <details className="ml-auto relative text-[10px] text-gray-300">
-              <summary className="cursor-pointer">More</summary>
-              <div className="absolute top-full right-0 z-10 bg-gray-800 rounded shadow-lg p-2 grid gap-2 whitespace-nowrap">
-                <button onClick={function(e){e.currentTarget.closest("details").open=false;setShowCustomMgr(!showCustomMgr);}}>Assignments &amp; pins</button>
-                {Object.keys(ebayBlocked).length>0 && <button onClick={function(e){e.currentTarget.closest("details").open=false;setShowBlockedMgr(!showBlockedMgr);}}>Blocked listings</button>}
-                <button onClick={function(e){e.currentTarget.closest("details").open=false;toggleShopSort("score");}}>Sort by match{sortArrow("score")}</button>
-              </div>
-            </details>
+            <button className="ml-auto hover:text-white" aria-expanded={showCustomMgr} onClick={()=>setShowCustomMgr(!showCustomMgr)}>Assignments &amp; pins ({Object.keys(comcOverrides).length})</button>
+            <button className="text-red-300 disabled:text-gray-500" disabled={!Object.keys(ebayBlocked).length} aria-expanded={showBlockedMgr} onClick={()=>setShowBlockedMgr(!showBlockedMgr)}>Blocked ({Object.keys(ebayBlocked).length})</button>
+            <button onClick={()=>toggleShopSort("score")}>Sort by match{sortArrow("score")}</button>
           </div>
+          {scanCardNoButtons.length>1 && <div className="flex gap-1 px-2 overflow-x-auto whitespace-nowrap text-[10px]">
+            <button className="text-gray-300 px-1" onClick={()=>setScanCardNo("")}>All #</button>
+            {scanCardNoButtons.map(([no,count])=><button key={no} aria-pressed={scanCardNo===no}
+              className={"rounded px-1.5 py-0.5 "+(scanCardNo===no?"bg-blue-600 text-white":"bg-gray-800 text-blue-200 hover:bg-gray-700")}
+              onClick={()=>setScanCardNo(scanCardNo===no?"":no)}>{no} ({count})</button>)}
+          </div>}
           {showBlockedMgr && (function(){
             var bl = ebayBlocked;
             var keys = Object.keys(bl);
@@ -7952,7 +8048,8 @@ function COMCScannerPanel(props) {
                     var proofRow = window.MODE === "tb" && (isExact ? window.CardCatalog.isProof(m.card) :
                       window.CardCatalog.isProof({product:p.product,cardSet:[p.variant,p.rawSet].filter(Boolean).join(" ")}) ||
                       /\b(?:pre[\s-]*prod(?:uction)?|PPP)\b/i.test(p.rawSet||""));
-                    var reason = !isExact && (p.matchReview || (m ? "Finish unclear" : "No checklist match"));
+                    var photo = isExact ? m.photo : item.photoOption;
+                    var reason = !isExact && (photo ? "Photo · #"+photo.card.cardNumber+" "+(photo.signedBase ? "signed base" : photo.card.cardSet+(photo.card.copies?" /"+photo.card.copies:"")) : p.matchReview || (m ? "Finish unclear" : "No checklist match"));
                     var status = !isExact ? "Unmatched" : matchedState.owned && matchedState.inTransit ? "Both" :
                       isNeed ? "Need" : matchedState.owned ? "Owned" : "Transit";
                     var badge = isPriceDrop ? "↓ Price" : isApplied ? "Added" : hasBid ? "Bid placed" :
@@ -7960,7 +8057,21 @@ function COMCScannerPanel(props) {
                     var shade = isPriceDrop || !isExact || hasBid ? "#f9c568" : isTargeted ? "#f6abd4" :
                       isNeed ? "#8ce7ab" : status === "Transit" ? "#8fccff" : status === "Both" ? "#ccb6ff" : "#aac2c8";
                     var kind = offer.kind;
-                    var listingUrl = isExp && window.TrackerMarket.safeUrl(p.itemUrl || p.url || p.sourceUrl);
+                    var listingUrl = window.TrackerMarket.safeUrl(p.itemUrl || p.url || p.sourceUrl);
+                    var canBid = p.source==="eBay" && p.recordType!=="purchase" && isExact && isNeed && (p.listingType==="auction" || p.listingType==="best_offer");
+                    function toggleBid(e) {
+                      e.stopPropagation();
+                      if(!canBid || !bidKey) return;
+                      var b=loadEbayBids();
+                      if (b[bidKey]) delete b[bidKey];
+                      else b[bidKey]={date:new Date().toISOString().slice(0,10)};
+                      saveEbayBids(b); setEbayBids(Object.assign({},b));
+                    }
+                    var links=isExact ? [
+                      ["COMC",comcUrl(m.card),"C"],["eBay",ebayUrl(m.card),"E"],["TCDB",tcdbUrl(m.card),"T"],
+                      ["SportLots",!multiSubject && sportLotsUrl(),"S"],["Whatnot",whatnotUrl(m.card),"W"],["130point",pt130Url(m.card),"P"]
+                    ] : [];
+                    var titleSearch=p.source==="eBay" && p.rawSet && "https://www.ebay.com/sch/i.html?_nkw="+encodeURIComponent(p.rawSet);
                     var price = parsedMoney(p,scanPrice.amount);
                     var summary = [proofRow && "PROOF",p.year,fields.product,fields.cardNo,fields.variant,fields.run && "/"+fields.run,status,reason,price].filter(Boolean).join(" · ");
                     var extraShipping = !scanPrice.includesShipping && scanPrice.amount != null && (p.source==="eBay" || p.shipping) && p.priceBasis !== "order_total";
@@ -7990,16 +8101,37 @@ function COMCScannerPanel(props) {
                           <td className="sc-year">{p.year}</td>
                           <td className="sc-product" title={fields.product}>{fields.product}</td>
                           <td className="sc-finish">
+                            <div className="sc-main">
                             <button className="sc-title" title={p.rawSet ? (proofRow ? "PROOF · " : "")+p.rawSet : summary} aria-label={summary} aria-expanded={!!isExp}
                               onClick={function(e){e.stopPropagation();toggleExpand(origIdx);}}>
                               {proofRow && <strong className="rounded bg-violet-800 px-1 text-[10px] leading-4 text-white">PROOF</strong>}
+                              {m && m.override && <span className="text-sky-300" title="Manually assigned">Pin</span>}
+                              {isPriceDrop && <span className="text-amber-300">↓{priceDropAmt.toFixed(2)}</span>}
+                              {p.listingType==="best_offer" && <span className="text-amber-300" title="Or best offer">OBO</span>}
                               {p.graded && <span className="text-pink-300">{p.graded}</span>}
                               {p.isAuto && !/auto|signature/i.test(fields.variant) && <span className="text-amber-300">AU</span>}
+                              {isExact && photo && <span className="text-cyan-300" title="Matched by listing photo">✓</span>}
                               <span className="sc-variant"><bdi dir="ltr">{reason && <span className="text-amber-300">{reason} · </span>}{fields.variant}</bdi></span>
                               {isExact && sspBadge(m.card.cardSet)}
                               {isExact && p.rawSet && p.rawSet!==fields.variant &&
                                 <span className="sc-listing">{p.seller && p.seller!==p.source && p.seller+" · "}{p.rawSet}</span>}
                             </button>
+                            <span className="sc-quick" onClick={e=>e.stopPropagation()}>
+                              {!isExact && <button className="sc-pick" aria-expanded={addingIdx===origIdx} onClick={()=>openAddForm(origIdx)}>Pick</button>}
+                              {photo && <a href={photo.url} target="_blank" rel="noopener noreferrer" title={"Card photo · eBay "+photo.item}>Photo</a>}
+                              {(listingUrl || (!isExact && titleSearch)) && <a href={listingUrl || titleSearch} target="_blank" rel="noopener noreferrer" title={listingUrl?"Open listing":"Search title"}>{listingUrl?"Open":"eBay"}</a>}
+                              {links.map(([name,url,letter])=>url ? <a key={name} href={url} title={name} aria-label={name} target="_blank" rel="noopener noreferrer">{letter}</a> : null)}
+                              {pricingEnabled && p.recordType!=="purchase" && !isTargeted && (isNeed || !isExact) && <React.Fragment>
+                                <button className="text-yellow-300" title="Watch this listing" aria-label="Watch" onClick={()=>addTarget(p,m,"watching")}>+</button>
+                                <button className="text-pink-300" title="Pin as target" onClick={()=>addTarget(p,m,"active")}>Target</button>
+                              </React.Fragment>}
+                              {pricingEnabled && isTargeted && <React.Fragment>
+                                <button onClick={()=>toggleTargetStatus(targetMatch.id)}>{isWatching?"Active":"Watch"}</button>
+                                <button title="Remove from targets" aria-label="Untarget" onClick={()=>removeTarget(targetMatch.id)}>✕</button>
+                              </React.Fragment>}
+                              {canBid && <button className="text-orange-300" title={hasBid?"Clear bid marker":"Mark bid placed"} aria-pressed={!!hasBid} onClick={toggleBid}>{hasBid?"BID":"Bid"}</button>}
+                            </span>
+                            </div>
                           </td>
                         </tr>
                         {groupOpen && offer.count>1 && (
@@ -8031,13 +8163,11 @@ function COMCScannerPanel(props) {
                                 </div>
                                 <div className="scan-actions">
                                   {!isExact && <button onClick={function(){openAddForm(origIdx);}} className="bg-amber-800 text-white">Pick card</button>}
+                                  {photo && <a href={photo.url} target="_blank" rel="noopener noreferrer">Card photo</a>}
+                                  {photo && !listingUrl && <a href={"https://www.ebay.com/itm/"+photo.item} target="_blank" rel="noopener noreferrer">Photo source · {photo.item}</a>}
                                   {listingUrl && <a href={listingUrl} target="_blank" rel="noopener noreferrer">Open listing</a>}
                                   {p.source === "eBay" && p.rawSet && <a href={"https://www.ebay.com/sch/i.html?_nkw="+encodeURIComponent(p.rawSet)} target="_blank" rel="noopener noreferrer">Search title</a>}
-                                  {isExact && [
-                                    ["COMC",comcUrl(m.card)],["eBay",ebayUrl(m.card)],["TCDB",tcdbUrl(m.card)],
-                                    ["SportLots",!multiSubject && sportLotsUrl()],["Whatnot",whatnotUrl(m.card)],
-                                    ["130point",pt130Url(m.card)],["Set",tcdbSearchUrl(m.card)]
-                                  ].map(function(link){return link[1] ? <a key={link[0]} href={link[1]} target="_blank" rel="noopener noreferrer">{link[0]}</a> : null;})}
+                                  {isExact && links.concat([["Set",tcdbSearchUrl(m.card)]]).map(function(link){return link[1] ? <a key={link[0]} href={link[1]} target="_blank" rel="noopener noreferrer">{link[0]}</a> : null;})}
                                   {isExact && <button onClick={function(e){ e.stopPropagation(); setDetailedCardId(m.card.id); setActiveTab("detailed"); }} className="inline-flex items-center text-[9px] px-1 py-0 bg-purple-900/50 border border-purple-500/60 text-purple-300 rounded hover:bg-purple-800/50 font-bold" title="Open in Detailed tab">Detail</button>}
                                   {/* Actions */}
                                   <button onClick={function(e){ e.stopPropagation(); var txt = p.rawSet || (p.year + " " + p.product + " " + (p.variant || "Base") + " #" + (p.cardNo || "")); navigator.clipboard.writeText(txt).then(function(){}); var btn = e.target; btn.textContent = "\u2714"; setTimeout(function(){ btn.textContent = "Copy"; }, 1200); }} className="text-[9px] px-1 py-0 bg-gray-700/60 border border-gray-600 text-gray-300 rounded hover:bg-gray-600/60" title="Copy listing title">{"Copy"}</button>
@@ -8051,9 +8181,9 @@ function COMCScannerPanel(props) {
                                       <button onClick={function(e){ e.stopPropagation(); applyMatch(origIdx); }} className="text-[9px] px-1 py-0 bg-yellow-700 hover:bg-yellow-600 text-white rounded font-bold" title="Mark as Owned">{"Own"}</button>
                                     </React.Fragment>
                                   )}
-                                  {p.source === "eBay" && isExact && isNeed && (p.listingType === "auction" || p.listingType === "best_offer") && (
+                                  {canBid && (
                                     <React.Fragment>
-                                      <button onClick={function(e){ e.stopPropagation(); var bk = (p.rawSet || "").trim(); if (!bk) return; var b = loadEbayBids(); if (b[bk]) { delete b[bk]; } else { b[bk] = { date: new Date().toISOString().slice(0,10) }; } saveEbayBids(b); setEbayBids(Object.assign({}, b)); }} className={"text-[9px] px-1 py-0 rounded font-bold " + (hasBid ? "bg-orange-600 text-orange-100" : "bg-orange-900/40 border border-orange-700 text-orange-300 hover:bg-orange-800/40")}>{hasBid ? "\uD83D\uDD28 Bid Placed" : "\uD83D\uDD28 Bid"}</button>
+                                      <button onClick={toggleBid} className={"text-[9px] px-1 py-0 rounded font-bold " + (hasBid ? "bg-orange-600 text-orange-100" : "bg-orange-900/40 border border-orange-700 text-orange-300 hover:bg-orange-800/40")}>{hasBid ? "\uD83D\uDD28 Bid Placed" : "\uD83D\uDD28 Bid"}</button>
                                     </React.Fragment>
                                   )}
                                   {/* Target actions */}
@@ -8111,43 +8241,23 @@ function COMCScannerPanel(props) {
                                       <span className="text-gray-500 text-[10px]">Search:</span>
                                       <input value={addForm.textSearch || ""} onChange={function(e){setAddForm(Object.assign({},addForm,{textSearch:e.target.value}));}} placeholder="product, variant, year..." className="bg-gray-800 border border-gray-600 rounded px-1.5 py-0.5 text-gray-200 text-[10px] flex-1 min-w-[120px]" />
                                       {addForm.textSearch && <button onClick={function(){setAddForm(Object.assign({},addForm,{textSearch:""}));}} className="text-gray-500 hover:text-gray-300 text-[10px]">✕</button>}
-                                      <span className="text-gray-600 text-[10px] ml-auto">{(function(){
-                                        var src = addForm.textSearch ? cards : addForm.candidates;
-                                        var f = addForm.cardNoFilter ? src.filter(function(c){ return c.cardNumber.trim() === addForm.cardNoFilter.trim(); }).length : src.length;
-                                        return f + (addForm.textSearch ? " (all DB)" : " of " + addForm.candidates.length);
-                                      })()}</span>
+                                      <button className="text-blue-300" onClick={()=>setAddForm({...addForm,allCards:false,textSearch:"",cardNoFilter:"",limit:80})}>Suggested ({addForm.candidates.length})</button>
+                                      <button className="text-blue-300" onClick={()=>setAddForm({...addForm,allCards:true,textSearch:"",cardNoFilter:"",limit:80})}>All cards</button>
+                                      <span className="text-gray-300">{pickerRows.length} results</span>
                                     </div>
                                     {(function(){
-                                      var filtered;
-                                      if (addForm.textSearch) {
-                                        var terms = addForm.textSearch.toLowerCase().split(/\s+/).filter(function(t){ return t.length > 0; });
-                                        filtered = cards.filter(function(c) {
-                                          var haystack = (c.product + " " + c.cardSet + " " + c.cardNumber).toLowerCase();
-                                          for (var ti = 0; ti < terms.length; ti++) {
-                                            if (haystack.indexOf(terms[ti]) === -1) return false;
-                                          }
-                                          return true;
-                                        }).slice(0, 80);
-                                      } else {
-                                        filtered = addForm.candidates;
-                                      }
-                                      if (addForm.cardNoFilter) {
-                                        var fv = addForm.cardNoFilter.trim();
-                                        filtered = filtered.filter(function(c){ return c.cardNumber.trim() === fv; });
-                                      }
+                                      var filtered=pickerRows.slice(0,pickerLimit);
                                       if (filtered.length > 0) return (
                                       <div className="max-h-56 overflow-y-auto space-y-0.5">
                                         {filtered.map(function(cand) {
-                                          var cStatus = scanStatus(cand);
-                                          var statusColor = cStatus === "owned" ? "text-green-300" : cStatus === "in_transit" ? "text-emerald-300" : "text-gray-400";
-                                          var statusLabel = cStatus === "owned" ? "OWN" : cStatus === "in_transit" ? "TRNS" : "";
+                                          var state = scanState(cand);
+                                          var statusLabel = state.owned ? (state.inTransit ? "Both" : "Owned") : state.inTransit ? "Transit" : "Need";
                                           var candIsAuto = cardHasAutograph(cand);
                                           return (
                                             <div key={cand.id} className="flex items-center gap-1.5 bg-gray-800/60 rounded px-2 py-1 hover:bg-gray-700/60">
-                                              {statusLabel ? <span className={"text-[8px] font-bold px-1 rounded " + (cStatus === "owned" ? "bg-green-900/60 text-green-300" : cStatus === "in_transit" ? "bg-emerald-900/60 text-emerald-300" : "bg-red-900/60 text-red-400")}>{statusLabel}</span> : <span className="text-[8px] text-gray-600 w-5"></span>}
-                                              <span className="text-gray-500 font-mono text-[10px] w-12 flex-shrink-0">#{cand.cardNumber}</span>
-                                              {addForm.textSearch && <span className="text-gray-500 text-[10px] w-10 flex-shrink-0">{cardYear(cand)}</span>}
-                                              {addForm.textSearch && <span className="text-gray-600 text-[10px] max-w-[80px] truncate flex-shrink-0" title={cand.product}>{String(cand.product).replace(/^\d{4}\s*/, "")}</span>}
+                                              <span className={"text-[9px] font-bold w-9 "+(state.owned?"text-blue-300":state.inTransit?"text-cyan-300":"text-green-300")}>{statusLabel}</span>
+                                              <span className="text-gray-300 font-mono text-[10px] flex-shrink-0">#{cand.cardNumber}</span>
+                                              <span className="text-gray-400 text-[10px] max-w-[36%] truncate" title={cand.product}>{cand.product}</span>
                                               <span className="text-gray-200 flex-1 truncate">{proofTitleBadge(cand)}{cand.cardSet || "Base"}</span>
                                               {cand.copies && <span className="text-purple-400 font-bold text-[10px] flex-shrink-0">{"/" + cand.copies}</span>}
                                               {candIsAuto && <span className="text-yellow-400 text-[8px] font-bold bg-yellow-900/50 px-0.5 rounded flex-shrink-0">AU</span>}
@@ -8155,6 +8265,7 @@ function COMCScannerPanel(props) {
                                             </div>
                                           );
                                         })}
+                                        {pickerRows.length>pickerLimit && <button className="text-blue-300 py-1" onClick={()=>setAddForm({...addForm,limit:pickerLimit+80})}>Show more ({pickerRows.length-pickerLimit} left)</button>}
                                       </div>
                                       );
                                       return (<div className="text-gray-500 text-[10px] mt-1">
