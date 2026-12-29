@@ -5261,6 +5261,7 @@ function COMCScannerPanel(props) {
     ["leaf metal draft", "Leaf Metal Draft"],
     ["leaf pro set metal", "Leaf Pro Set Metal"],
     ["leaf draft", "Leaf Draft"],
+    ["leaf trinity mega box", "Leaf Trinity Mega Box"],
     ["leaf trinity", "Leaf Trinity"],
     ["leaf flash", "Leaf Flash"],
     ["leaf valiant", "Leaf Valiant"],
@@ -5312,18 +5313,30 @@ function COMCScannerPanel(props) {
     // Normalise punctuation for parsing only. Keep the original listing title.
     var originalTitle = title;
     title=title.replace(/[‐‑‒–—]/g,"-").replace(/#\s+(?=[a-z0-9])/ig,"#")
+      .replace(/\b(USCS?|US)[ _-]+(\d{2,3}[a-z]?)\b/ig,"$1$2")
+      .replace(/\b(BDC?|BTP|PDC?|89US|T89CU)[ _]+(\d{2,3})\b/ig,"$1-$2")
+      .replace(/(\/\s*|\bof\s+)(\d),(\d{3})\b/ig,"$1$2$3")
       .replace(/\btyler\s+black\s*\/\s*(?=20[12]\d\s+(?:topps|bowman|panini|leaf|donruss)\b)/i,"Tyler Black ")
       .replace(/\b(?:0?4\/30\/(?:20)?24|2024-04-30)\b/g," ")
       .replace(/\b(\d{1,4})\s+of\s+(\d{1,4})\b/ig,"$1/$2");
     var tl = title.toLowerCase();
     var ym = title.replace(/\/\s*\d+\b/g," ").match(/\b(20[12]\d)\b/);
     var year = ym ? ym[1] : "";
+    // eBay sellers sometimes separate the halves of #TA-BMS or #T1-TB1
+    // with a space. Only join codes that actually exist in this release year.
+    if (year && typeof cards!=="undefined") {
+      title=title.replace(/#([a-z0-9]{1,6})[ _]+([a-z0-9]{1,6})\b/ig,function(token,a,b){
+        var value=(a+"-"+b).toUpperCase();
+        return /[A-Z]/.test(value) && cards.some(c=>String(c.product).slice(0,4)===year &&
+          String(c.cardNumber).toUpperCase()===value) ? "#"+value : token;
+      });
+    }
     var cardNo = "";
     // Strip "Serial #NN" first so it doesn't confuse card number patterns
     // #74 /50 is a card and a run. 09/49 is a serial. The numeric
     // suffix in BDC-200/99 also belongs to the card number.
     var hasPrintedNumber=/#(?:[a-z][a-z0-9-]+|\d+\b(?!\s*\/))|\b(?:US(?:CS?)?-?\d{2,4}|BDC?-?200|SG-TBK|PA-TBK|CDA-TB)\b/i.test(title);
-    var numbering=title.replace(/(\b[a-z][a-z0-9]*-\d+|#\d+\s+)(?=\s*\/\s*\d)/ig,function(value){
+    var numbering=title.replace(/(\b(?:[a-z][a-z0-9]*|89us|89cu)-\d+|#\d+\s+)(?=\s*\/\s*\d)/ig,function(value){
       return value.startsWith("#") && hasPrintedNumber ? value : value+" #";
     });
     var titleForCN = numbering.replace(/#?\b(?:\d+|one)\s*(?:\/|of)\s*(?:\d+|one)\b/ig," ").replace(/Serial\s*#?\d+/ig, "SERIAL_STRIPPED");
@@ -5349,12 +5362,20 @@ function COMCScannerPanel(props) {
     if (!cardNo) { var cnm3 = titleForCN.match(/(?:CN|card)\s*(?:No\.?\s*)?#?(\d+)/i); if (cnm3) cardNo = cnm3[1]; }
     // Pattern 4: Known card number patterns without # prefix
     if (!cardNo) {
-      var knownPats = titleForCN.match(/\b(BD-?\d+|BDC-?\d+|USC\d+|US\d+|PDP\d+|BMA-[A-Z]+|CDA-[A-Z]+|BTP-?\d+|TOP-?\d+|PD-?\d+|II-\d+|YQ-?\d+|BI-?\d+|BA-[A-Z]+\d*|FS-[A-Z]+\d*|T89CU-?\d+|89US-?\d+|PJA-[A-Z]+|RA-[A-Z]+|PRV-[A-Z]+|PPA-[A-Z]+|C-[A-Z]+|SIG-[A-Z]+|BOS-?\d+|SSP-?\d+|FTA-[A-Z]+|PA-[A-Z]+\d*|RKPA-[A-Z]+)\b/i);
+      var knownPats = titleForCN.match(/\b(BD-?\d+|BDC-?\d+|USC\d+[a-z]?|US\d+|PDP\d+|BMA-[A-Z]+|CDA-[A-Z]+|BTP-?\d+|TOP-?\d+|PD-?\d+|II-\d+|YQ-?\d+|BI-?\d+|BA-[A-Z]+\d*|FS-[A-Z]+\d*|T89CU-?\d+|89US-?\d+|PJA-[A-Z]+|RA-[A-Z]+|PRV-[A-Z]+|PPA-[A-Z]+|C-[A-Z]+|SIG-[A-Z]+|BOS-?\d+|SSP-?\d+|FTA-[A-Z]+|PA-[A-Z]+\d*|RKPA-[A-Z]+)\b/i);
       if (knownPats) cardNo = knownPats[1];
     }
     if(!cardNo){
       var extraNo=titleForCN.match(/\b(USCS-?\d+|SG-TBK|TSS-TB|BOA-TB|PS-TB1|B21-TB|JMS-TB|TCE-\d+|LGC-\d+|TA-BMS|GSD-TB)\b/i);
       if(extraNo)cardNo=extraNo[1].toUpperCase();
+    }
+    if(!cardNo && year && typeof cards!=="undefined"){
+      var codes=new Set((titleForCN.match(/\b[A-Z0-9]{1,6}-[A-Z0-9]{1,6}\b/ig)||[])
+        .map(v=>v.toUpperCase()).filter(v=>/[A-Z]/.test(v)));
+      if(codes.size){
+        var known=Array.from(codes).filter(v=>cards.some(c=>String(c.product).slice(0,4)===year && String(c.cardNumber).toUpperCase()===v));
+        if(known.length===1)cardNo=known[0];
+      }
     }
     var serial = "", printRun = "";
     var snm = numbering.match(/\b(\d+)\s*\/\s*(\d+)\b/);
@@ -5368,6 +5389,14 @@ function COMCScannerPanel(props) {
     var product = "";
     for (var pi = 0; pi < EBAY_PRODUCTS.length; pi++) {
       if (tl.indexOf(EBAY_PRODUCTS[pi][0]) !== -1) { product = EBAY_PRODUCTS[pi][1]; break; }
+    }
+    // A bare number after the name can be the printed number in a compact
+    // title. Require the matching product and exclude prices, runs and grades.
+    if(!cardNo && year && product && typeof cards!=="undefined"){
+      var bare=titleForCN.match(/\btyler\s+black\s+(\d{2,3})\b(?![.,]\d|\s*(?:\/|of\b|bids?\b|cards?\b|ct\b|CAD\b|USD\b|[$£€¥]))/i);
+      var release=(year+" "+product).toLowerCase().replace(/['’]/g,"");
+      if(bare && cards.some(c=>String(c.cardNumber)===bare[1] &&
+         String(c.product).toLowerCase().replace(/['’]/g,"").replace(/ \(unlicensed\)$/,"")===release))cardNo=bare[1];
     }
     // Fix common seller typos
     // Never silently convert one printed number into a different card.
@@ -5445,7 +5474,7 @@ function COMCScannerPanel(props) {
             continue;
           }
         }
-        var moneyLine = (/[$£€¥]|\b(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)\b/i.test(jl) || /^\d+[.,]\d{2}$/.test(jl)) && /^(?:US|CA|C|CAN|AU|A|NZ|HK|SG|USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)?\s*[$£€¥]?[\d,.]+(?:\s*(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD))?(?:\s*\(.*\))?$/i.test(jl) ? window.ScanCurrency.parseMoney(jl) : null;
+        var moneyLine = (/[$£€¥]|\b(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)\b/i.test(jl) || /^\d+[.,]\d{2}$/.test(jl)) && /^(?:US|CA|C|CAN|AU|A|NZ|HK|SG|USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)?\s*[$£€¥]?\s*[\d,.]+(?:\s*(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD))?(?:\s*\(.*\))?$/i.test(jl) ? window.ScanCurrency.parseMoney(jl) : null;
         // eBay sale prices can be copied as two adjacent amounts (sale then original).
         if (!moneyLine && /^(?:(?:US|CA|C|CAN|AU|A|NZ|HK|SG)\s*)?[$£€¥]\s*\d[\d,.]*\s*(?:(?:US|CA|C|CAN|AU|A|NZ|HK|SG)\s*)?[$£€¥]\s*\d[\d,.]*$/i.test(jl)) {
           moneyLine = window.ScanCurrency.parseMoney(jl);
@@ -5664,11 +5693,39 @@ function COMCScannerPanel(props) {
       // Strip only eBay's image counter before checking adjacent titles so
       // separate sellers, prices, actual serials and image variations survive.
       input=input.replace(/^[ \t]*[\d,.]+\+?[ \t]+results?[ \t]+for[ \t]+[^\n]*/gim,"")
-        .replace(/(?:^|[ \t]+)Image[ \t]+\d+[ \t]+of[ \t]+\d+(?=[ \t]*(?:Opens in a new window or tab)?[ \t]*$)/gim,"");
+        .replace(/(?:^|[ \t]+)Image[ \t]+\d+[ \t]+of[ \t]+\d+(?=[ \t]*(?:Opens in a new window or tab)?[ \t]*$)/gim,"")
+        .replace(/[ \t]*\n?[ \t]*opens in a new window or tab/ig," Opens in a new window or tab");
+      // Compact copies put the asking price and sometimes postage on the
+      // title line. Split only a complete currency-marked suffix. Reading the
+      // entire line as money can take a card number or serial as the price.
+      var firstLine=input.split("\n",1)[0];
+      var table=/[,\t]/.test(firstLine) && /title|description|set name/i.test(firstLine) && /price|order number|item id/i.test(firstLine);
+      if(!multiSubject && !table && !/^(?:sold on\b|sale price:)/im.test(input)){
+        var iso="(?:USD|CAD|GBP|EUR|AUD|NZD|JPY|CHF|HKD|SGD)";
+        var amount="\\d+(?:[.,]\\d+)*";
+        var money="(?:(?:(?:(?:US|CA|C|CAN|AU|A|NZ|HK|SG)\\s*)?[$£€¥]|"+iso+"\\s*[$£€¥]?)\\s*"+amount+"(?:\\s*"+iso+")?|"+amount+"\\s*"+iso+")";
+        var suffix=new RegExp("\\s+((?:(?:current bid|buy it now|item price|price)\\s*:?\\s*)?"+money+")"+
+          "(?:\\s+(\\d+ bids?))?(?:\\s+(buy it now(?:\\s*:?\\s*"+money+")?|or best offer))?"+
+          "(?:\\s*((?:\\+\\s*"+money+"|free)\\s+(?:delivery|shipping|postage)))?$","i");
+        input=input.split("\n").map(function(line,i,source){
+          if(!/\b20[12]\d\b/.test(line) || !acceptsSubject(line))return line;
+          var caption=line.trim().replace(/\s*Opens in a new window or tab$/i,"");
+          var fields=suffix.exec(caption);
+          if(!fields)return line;
+          var head=caption.slice(0,fields.index).trim();
+          if(/[$£€¥]|\b(?:was|worth|save|value|msrp|approx(?:imately)?|to|shipping|delivery|postage)\s*[:.]?$/i.test(head))return line;
+          if(/Opens in a new window or tab$/i.test(line.trim()))head+=" Opens in a new window or tab";
+          var parts=[head];
+          if(/^(?:Pre-Owned|New(?: \(Other\))?|Brand New|Not Specified)$/i.test((source[i+1]||"").trim())){
+            parts.push(source[i+1]);source[i+1]="";
+          }
+          return parts.concat(fields.slice(1).filter(Boolean)).join("\n");
+        }).join("\n");
+      }
       // Fold only adjacent title captions. Keep the linked version, so an
       // unrelated result without a year still terminates the preceding offer.
       var lines=[], last="";
-      input.replace(/[ \t]*\n?[ \t]*opens in a new window or tab/ig," Opens in a new window or tab").split("\n").forEach(function(line){
+      input.split("\n").forEach(function(line){
         var t=line.trim().replace(/\s*Opens in a new window or tab\s*$/i,"").replace(/\s+/g," ").toLowerCase();
         if(!t)return;
         if(t===last && acceptsSubject(t)){
@@ -6645,10 +6702,10 @@ function COMCScannerPanel(props) {
     delete p.matchOptions;
     function review(reason){p.matchReview=reason;return null;}
     if (/\b(?:lots?|bundle|reprint|replica|facsimile|custom|digital|pick your|you pick|choose your|set builder|break spots?)\b/i.test(title)) return review("Check listing type");
-    if (/\b(?:\d+\s*cards\b|\d+\s*x\b|x\d+|multi[\s-]*card|pair|duo|rookie\s*(?:&|and|\+)\s*rookie debut)\b/i.test(title.replace(/\b20\d\d\b/g,"").replace(/\b(?:1|one)\s+card\b/ig," "))) return review("Check listing quantity");
+    if (/\b(?:\d+\s*cards\b|\d+\s*x\b|x\d+|multi[\s-]*card|pair|duo|rookie\s*(?:&|and|\+)\s*rookie debut)\b/i.test(title.replace(/\b20\d\d\b/g,"").replace(/\b(?:1|one)\s+card\b|\bx[\s-]*fractors?\b/ig," "))) return review("Check listing quantity");
     if (p.conflictingYears) return review("Multiple years");
     if (p.conflictingRuns) return review("Multiple serial numbers");
-    var numbers = new Set((title.match(/\b(?:US(?:CS?)?-?\d{2,4}|BDC?-?200|89US-?11|TA-BMS|GSD-TB|CDA-TB)\b/ig)||[]).map(number));
+    var numbers = new Set((title.match(/\b(?:US(?:CS?)?[ _‐‑‒–—-]*\d{2,3}[a-z]?|BDC?[ _-]*200|89US[ _-]*11|TA-BMS|GSD-TB|CDA-TB)\b/ig)||[]).map(number));
     if(numbers.size>1)return review("Multiple card numbers");
     var debut=/\b(?:rookie|mlb|rc)\s+debut\b/i.test(title) ||
       (p.year==="2024" && /\bupdate\b/i.test(title) && /\bdebut\b/i.test(title) && !/\bpro\s+debut\b/i.test(title));
@@ -6673,14 +6730,30 @@ function COMCScannerPanel(props) {
         .replace(/\b(prizm|crystal)s\b/g,"$1")
         .replace(/\bray[\s-]*wave\b/g,"raywave").replace(/\bx[\s-]*fractors?\b/g,"xfractor")
         .replace(/\blava[\s-]*lamp\b/g,"lavalamp").replace(/\bmini[\s-]*diamonds?\b/g,"minidiamond")
-        .replace(/\b(?:autographs?|autos?|au|signatures?|signed)\b/g,"auto")
-        .replace(/\b(?:refractors?|ref)\b/g,"refractor").replace(/\bvariations\b/g,"variation")
+        .replace(/\b(?:autograph(?:s|ed)?|autos?|au|signatures?|signed)\b/g,"auto")
+        .replace(/\b(?:refractors?|refr?|refrac)\b/g,"refractor").replace(/\bvariations\b/g,"variation")
         .replace(/\bplates\b/g,"plate").replace(/\b(?:patch(?:es)?|jerseys?|relics?|swatches?|threads?)\b/g,"swatch")
         .replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ");
     }
     function number(value){return String(value || "").toLowerCase().replace(/[^a-z0-9]/g,"");}
     function contains(hay,needle){return !!needle && (" "+hay+" ").includes(" "+needle+" ");}
     var raw = words(title.replace(/\btyler\s+black\b/ig," ").replace(/(?:#\s*)?\b\d+\s*\/\s*\d+\b|#?\s*\/\s*\d+\b/g," "));
+    if(p.year==="2024" && contains(raw,"stadium club")){
+      raw=raw.replace(/\bmember only\b/g,"members only");
+      if(!contains(raw,"gold"))raw=raw.replace(/\brainbow foil(?: board)?\b/g,"rainbow foilboard");
+    }
+    if(p.year==="2021" && printed==="bdc200" && contains(raw,"bowman draft") && contains(raw,"refractor") &&
+        !/\b(?:sapphire|paper|edition|chrome)\b/.test(raw))raw+=" chrome";
+    if(p.year==="2024" && /\btopps update(?: series)? chrome\b/.test(raw) && !/^t?89cu91$/.test(printed))
+      raw=raw.replace(/\btopps update(?: series)? chrome\b/,"topps chrome update");
+    if(p.year==="2024" && contains(raw,"topps chrome update") && !contains(raw,"sapphire"))
+      raw=raw.replace(/\blava\b/g,"lavalamp");
+    if(p.year==="2024" && (contains(raw,"topps update") || /^(?:us144|us150)$/.test(printed))) {
+      raw=raw.replace(/\bcrackle foil(?: board)?\b/g,"crackle foilboard")
+        .replace(/\bjack o ?lanterns?\b/g,"holiday jack o lanterns");
+    }
+    if(p.year==="2024" && contains(raw,"topps archives"))raw=raw.replace(/\bfoil(?: board)?\b/g,"foilboard");
+    if(p.year==="2022" && contains(raw,"bowman platinum"))raw=raw.replace(/\bice foil(?: board)?\b/g,"ice foilboard");
     // Keep release-specific synonyms local. A Prizm in another set is not a Holo.
     raw=raw.replace(/\bcarolina mudcats\b/g," ").replace(/\bbowman baseball draft\b/g,"bowman draft")
       .replace(/\btopps 20[12]\d update\b/g,"topps update");
@@ -6706,13 +6779,15 @@ function COMCScannerPanel(props) {
     var explicitOne=/\b(?:superfractor|foilfractor|printing plate)\b/.test(raw);
     if(explicitOne && p.printRun && +p.printRun!==1) return review("Conflicting print run");
     var cardNo = printed, run = String(p.printRun || (explicitOne?"1":""));
-    // The 1989 silver-pack insert is filed under Update. Sellers sometimes
-    // drop the T in T89CU-91. Require the matching design, colour and run.
-    if (p.year==="2024" && /^t?89cu91$/.test(cardNo) && run==="99" && !isProof &&
-        contains(raw,"topps") && contains(raw,"update") && contains(raw,"green") && contains(raw,"mojo") &&
+    // The matching insert number identifies the 1989 Silver Pack design.
+    // “Silver Pack” describes the pack, not a parallel colour.
+    if (p.year==="2024" && /^t?89cu91$/.test(cardNo) && !isProof &&
+        contains(raw,"topps") && contains(raw,"update") && (contains(raw,"silver pack") || contains(raw,"mojo")) &&
         !/\b(?:sapphire|bowman|archives|heritage|cosmic|finest|stadium|gilded|inception|platinum)\b/.test(raw)) {
       cardNo="t89cu91";
-      raw=raw.replace(/\btopps chrome update\b/,"topps update chrome").replace(/\bmojo\b/,"chrome refractor");
+      raw=raw.replace(/\btopps chrome update\b/,"topps update chrome").replace(/\bsilver pack\b/g,"chrome")
+        .replace(/\bmojo\b/g,"chrome")+" 1989 35th anniversary";
+      if(run && run!=="1" || /\b(?:blue|green|gold|red|orange|purple)\b/.test(raw))raw+=" refractor";
     }
     // A stated debut can identify the number. Missing "debut" cannot.
     if (!cardNo && debut && p.year==="2024" && !/\b(?:sapphire|auto|swatch)\b/.test(raw)) {
@@ -6731,6 +6806,12 @@ function COMCScannerPanel(props) {
         return review("Year conflicts with #"+(p.cardNo || p.cardNoClean));
       return null;
     }
+    // A year and a printed US/USC number can identify Update even if the
+    // seller omitted “Topps” or “Update”. Never guess between two products.
+    var updateCode=!isProof && run!=="1" && /^(?:us(?:144|150|138)|usc(?:124|174))$/.test(cardNo) &&
+      new Set(available.map(c=>c.product)).size===1 &&
+      !/\b(?:sapphire|cosmic|bowman|finest|archives|heritage|gilded|stadium|platinum|inception|pristine|leaf|panini|donruss|prizm|pro debut|silver pack|big league|series (?:1|2|one|two))\b/.test(raw);
+    if(contains(raw,"silver pack") && /^usc?\d+$/.test(cardNo))return review("Check the Silver Pack card number");
     var productRank = available.map(function(c){
       var product = words(c.product.replace(/^\d{4}\s+/,""));
       if (product==="pulse unlicensed") product="pulse";
@@ -6742,6 +6823,9 @@ function COMCScannerPanel(props) {
       if(product==="topps update" && /^us(?:144|150|138)$/.test(cardNo) && contains(raw,"update") && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic)\b/.test(raw))alias="update";
       if(product==="topps update" && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic|bowman|finest|stadium|gilded|inception|platinum)\b/.test(raw) &&
          (cardNo==="89us11" && (contains(raw,"1989") || contains(raw,"35th anniversary")) || cardNo==="us138" && p.year==="2026" && contains(raw,"sandglitter")))alias="topps";
+      if(!alias && updateCode && product==="topps update" && !contains(raw,"chrome"))alias=product;
+      if(!alias && updateCode && product==="topps chrome update" && !contains(raw,"paper") &&
+          (!contains(raw,"topps update") || contains(raw,"chrome")))alias=contains(raw,"chrome")?"chrome":product;
       return {card:c,product:contains(raw,product)?product:alias||product,rank:contains(raw,product)?100+product.length:(alias?85:words(p.product)===product?70:0)};
     });
     var highest = Math.max.apply(null,productRank.map(function(c){return c.rank;}));
@@ -7293,12 +7377,14 @@ function COMCScannerPanel(props) {
     // eBay purchase history (title|price|date format)
     if (window.CollectionScanner.receiptPipe(text) && /\d+\.\d{2}/.test(text)) return "ebay";
     // SportLots: lines starting with #cardno followed by player name
-    if (/^#[A-Z0-9][-A-Z0-9.]*\s+/mi.test(text) && (text.toLowerCase().indexOf("sportlots") !== -1 || /^#\S+\s+tyler\s*black/mi.test(text) || text.indexOf("Low Price") !== -1 || text.indexOf("Total Quantity") !== -1)) return "sportlots";
+    if (/^#[A-Z0-9][-A-Z0-9.]*\s+/mi.test(text) && (text.toLowerCase().indexOf("sportlots") !== -1 || /^#\S+[ \t]+tyler[ \t]*black(?![^\r\n]*\b20[12]\d\b)/mi.test(text) || text.indexOf("Low Price") !== -1 || text.indexOf("Total Quantity") !== -1)) return "sportlots";
     // Whatnot: "Ships from" + price patterns like "US$X.XX" on standalone lines
     if (text.indexOf("Ships from") !== -1 || (text.indexOf("Card image") !== -1 && /^(?:US)?\$[\d,.]+$/m.test(text))) return "whatnot";
-    // A copied subset often lacks the COMC header. A structured set line
-    // followed by the player is distinct from a free-form eBay listing.
-    if (!multiSubject && /^\s*20[12]\d[ \t]+[^\r\n]+ - [^\r\n]+ #[\w.-]+[ \t]*\r?\n\s*[^\r\n]*\btyler\s+black\b/im.test(text)) return "shop";
+    // A bare seller title still contains the player and release year on
+    // one line. Two consecutive titles are not a COMC set/player pair.
+    if (!multiSubject && /^(?=[^\r\n]*\b20[12]\d\b)[^\r\n]*\btyler[ \t]+black\b/im.test(text) &&
+        !/^[ \t]*(?:comc(?:\.com)?|nm or better|in stock|checklist|view cart|\d+ from [$£€¥])\b/im.test(text)) return "ebay";
+    if (!multiSubject && /^[ \t]*20[12]\d(?![^\r\n]*\btyler[ \t]+black\b)[ \t]+[^\r\n]+ - [^\r\n]+ #[\w.-]+[ \t]*\r?\n\s*[^\r\n]*\btyler[ \t]+black\b/im.test(text)) return "shop";
     // COMC: has card data lines with years + products
     if (/\b20[12]\d\b/.test(text) && (text.toLowerCase().indexOf("comc") !== -1 || text.toLowerCase().indexOf("nm or better") !== -1 || text.toLowerCase().indexOf("in stock") !== -1 || text.toLowerCase().indexOf("checklist") !== -1)) return "shop";
     if (!multiSubject && /\btyler\s+black\b/i.test(text) && /\b20[12]\d\b/.test(text) && /[$£€¥]|\b(?:USD|CAD)\b/i.test(text))return "ebay";
@@ -7548,7 +7634,8 @@ function COMCScannerPanel(props) {
     // Auto-mode: detect source from pasted content and switch
     var effectiveMode = mode;
     if ((mode === "auto" && rawInput.trim()) ||
-        (mode === "ebay" && !multiSubject && detectMode(rawInput) === "shop" && / - [^\r\n]+ #[\w.-]+/i.test(rawInput))) {
+        (mode === "ebay" && !multiSubject && detectMode(rawInput) === "shop" &&
+          /^[ \t]*20[12]\d(?![^\r\n]*\btyler[ \t]+black\b)[^\r\n]+ - [^\r\n]+ #[\w.-]+[ \t]*\r?\n\s*[^\r\n]*\btyler[ \t]+black\b/im.test(rawInput))) {
       effectiveMode = detectMode(rawInput);
       if (effectiveMode === "auto") effectiveMode = "shop"; // fallback
       setMode(effectiveMode);
