@@ -39,7 +39,7 @@ const scanner = new Function("window",[
   part("function runEbayScan(", "function runComcScan("),
   "let rows; function finishScan(value){ rows=value; }",
   "function setMode(){} function setRawInput(){} function setImportMessage(){}",
-  "return {detectMode, parseEbayClipboard, groupScanOffers, ebayPhotoRows, replay(input){scanPage=window.ScanCurrency.pageEvidence(input); runEbayScan(input,true);return rows;}};"
+  "return {detectMode, parseEbayClipboard, groupScanOffers, ebayTextWithLinks, pinKey, replay(input){scanPage=window.ScanCurrency.pageEvidence(input); runEbayScan(input,true);return rows;}};"
 ].join("\n"))(browser);
 const title = "2024 Topps Update Tyler Black #US150 Gold 12/2024";
 const detail = "Pre-Owned\nC $6.25\nBuy It Now\n+C $1.25 delivery\nLocated in United States";
@@ -166,20 +166,86 @@ test("separated captions, combined auction and BIN, delivery estimates and unrel
   assert.equal(Number(rows[1].parsed.binPrice),7);
   assert.equal(rows[1].parsed.totalPrice,"3.20");
 });
-test("verified listing photos require item identity or an explicit temporary preview",()=>{
-  const fixtures=browser.TB_LISTING_PHOTOS;
-  const page=fn=>fixtures.map(ref=>"Tyler Black "+ref.key+" "+label+"\n"+fn(ref)+detail).join("\n");
-  const plain=scanner.replay(page(()=>""));
-  assert.deepEqual(plain.map(exact),[null,null,null,null]);
-  const preview=scanner.ebayPhotoRows(plain,true);
-  assert.deepEqual(preview.map(exact),[1337,1102,701,2]);
-  assert.deepEqual(plain.map(exact),[null,null,null,null]);
-  assert.equal(preview[3].parsed.signedBase,true);
+test("photo matches are automatic on recheck, with ID or corroborating offer evidence",()=>{
+  const refs=browser.TB_LISTING_PHOTOS;
+  const page=(fn)=>refs.map(r=>"Tyler Black "+r.key+" "+label+"\n"+fn(r)).join("\n");
+  const price=r=>["Pre-Owned","US $"+(r.cents/100).toFixed(2),r.type==="bin"?"Buy It Now":"or Best Offer",
+    "+US $"+(r.postage/100).toFixed(2)+" delivery","Located in United States"].join("\n");
+  const ids=[1337,1102,701,2];
+  const original=scanner.replay(page(price));
+  assert.deepEqual(original.map(exact),ids);
+  assert.ok(original.every(r=>r.match.photo && r.parsed.photoByOffer && !r.parsed.matchReview && !r.match.override));
+  assert.equal(original[3].parsed.signedBase,true);
   const paper=scanner.replay("2021 Bowman Draft #BD-200 Tyler Black\n"+detail);
-  assert.equal(scanner.groupScanOffers([preview[3],paper[0]],{}).length,2);
-  assert.deepEqual(scanner.replay(page(r=>"https://www.ebay.com/itm/"+r.item+"\n")).map(exact),[1337,1102,701,2]);
-  const wrong=scanner.replay(page(()=>"Item number: 123456789012\n"));
-  assert.ok(scanner.ebayPhotoRows(wrong,true).every(r=>!exact(r)&&!r.photoOption));
-  const dupes=scanner.replay([page(()=>""),page(()=>"")].join("\n"));
-  assert.ok(scanner.ebayPhotoRows(dupes,true).every(r=>!exact(r)&&!r.photoOption));
+  assert.equal(scanner.groupScanOffers([original[3],paper[0]],{}).length,2);
+  assert.doesNotMatch(source,/previewListingPhotos|photoOption|Use \{photoCount\}/);
+  const withId=scanner.replay(page(r=>"https://www.ebay.com/itm/"+r.item+"\n"+detail));
+  assert.deepEqual(withId.map(exact),ids);
+  assert.ok(withId.every(r=>!r.parsed.photoByOffer));
+  const product=scanner.replay(page(r=>detail+"\nhttps://www.ebay.com/p/123456789?iid="+r.item));
+  assert.deepEqual(product.map(exact),ids);
+  // Localized price and shipping independently imply the same conversion.
+  const localized=page(r=>price(r).replace(/US \$(\d+\.\d+)/g,(_,p)=>"C $"+(Number(p)*1.37).toFixed(2)));
+  assert.deepEqual(scanner.replay(localized).map(exact),ids);
+  assert.deepEqual(scanner.replay(page(()=>detail)).map(exact),ids.map(()=>null));
+  for(const bad of [page(r=>price(r)+"\nItem number: 123456789012"),
+    page(r=>"Item number: "+r.item+"\n"+price(r)+"\nhttps://www.ebay.com/itm/123456789012"),
+    page(r=>price(r).replace(/\+US \$[\d.]+/,"+US $9.95")),
+    page(r=>price(r).replace("US $","C $")),page(price)+"\n"+page(price)]) {
+    const rows=scanner.replay(bad);
+    assert.ok(rows.length>=4);
+    assert.ok(rows.every(r=>!exact(r)),bad);
+  }
+});
+test("links retain the same manual assignment through repricing and isolate other sellers",()=>{
+  const t="2024 Topps Update Green Crackle /499 Tyler Black RC";
+  const plain=[t,"",t+label,detail].join("\n");
+  const link={id:"123456789012",title:t}, other={id:"123456789013",title:t};
+  const linked=scanner.ebayTextWithLinks(plain,[link,link]);
+  const first=scanner.replay(linked);
+  assert.equal(first.length,1);
+  assert.equal(first[0].parsed.itemId,link.id);
+  assert.equal(first[0].parsed.totalPrice,"7.50");
+  const second=scanner.replay(linked.replace("6.25","9.99"))[0].parsed;
+  assert.equal(scanner.pinKey(first[0].parsed),scanner.pinKey(second));
+  assert.notEqual(scanner.pinKey(second),scanner.pinKey({...second,itemId:other.id}));
+  assert.equal(scanner.ebayTextWithLinks(plain,[link,other]),plain);
+  assert.equal(scanner.ebayTextWithLinks(plain,[{...link,title:"Other card"}]),plain);
+  assert.equal(exact(first[0]),null);
+});
+test("mixed page labels retain auction details and the second amount's currency",()=>{
+  for (const caption of [title,title+label]){
+    const text=[caption,"C $2.95","0 bids","US $7.18","Buy it now","+C $1.55 shipping",
+      "2022 Topps Heritage Minor League #136 Tyler Black", "C $4.25","Or best offer","Free shipping",
+      "2020 Other Player Rookie","C $0.99","1 bid","+C $4.00 shipping"].join("\n");
+    const rows=scanner.replay(text);
+    assert.deepEqual(rows.map(exact),[1329,481]);
+    assert.deepEqual(rows.map(r=>r.parsed.listingType),["auction","best_offer"]);
+    assert.equal(rows[0].parsed.binCurrency,"USD");
+    assert.equal(rows[0].parsed.binPrice,"7.18");
+    assert.equal(rows[0].parsed.totalPrice,"4.50");
+    assert.equal(rows[1].parsed.totalPrice,"4.25");
+  }
+});
+test("new seller wording preserves Asia, swatch count, auto type and serial boundaries",()=>{
+  const cases=[
+    ["2021 Bowman Chrome Draft Asia Mojo #BDC-200",8],
+    ["2021 Bowman Draft Mojo Refractor Asia #BDC-200",8],
+    ["2021 Bowman Draft Chrome Asia #BDC-200 /150",null],
+    ["2022 Topps Heritage Minors MiLB #136",481],
+    ["2024 Panini National Treasures Game Gear Dual Swatches /25",880],
+    ["2024 Panini National Treasures Game Gear Triple Swatches Silver 11/25",885],
+    ["2021 Bowman Draft Blue Wave Auto 8 of 150",17],
+    ["2024 Bowman's Best TA-BMS Orange /25",702],
+    ["2026 Topps Update #US138 Gold Mirror SSP",2049],
+    ["2024 Pulse Emerald 9/15",null],
+    ["2024 Topps Update #89US-11 #US144",null],
+    ["2021 Bowman Draft Chrome IP Auto Blue Wave /150",null],
+    ["2021 Bowman Draft Chrome Blue Wave Auto /99 /150",null],
+    ["2024 Bowman's Best #TA-BMS Unsigned /75",null],
+    ["2024 Pulse Rookie 2/15 3/15",null]
+  ];
+  const rows=scanner.replay(cases.map(([t])=>t+" Tyler Black\n"+detail).join("\n"));
+  assert.equal(rows.length,cases.length);
+  rows.forEach((r,i)=>assert.equal(exact(r),cases[i][1],r.raw));
 });
