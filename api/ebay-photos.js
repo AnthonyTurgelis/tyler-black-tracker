@@ -6,19 +6,27 @@ const itemId=/^\d{9,15}$/, imageKey=/^[\w~-]{8,80}$/;
 const safeTitle=t=>typeof t==="string" && t.length>=15 && t.length<=120 &&
   /\btyler\s+black\b/i.test(t) && /\b20[12]\d\b/.test(t) &&
   !/[<>@\u0000-\u001f]|:\/\/|\b(?:order number|receipt|ship to|phone|email)\b/i.test(t);
-async function read(url,image=false) {
+async function read(url,image=false,followId="") {
   const res=await fetch(url,{redirect:"manual",signal:AbortSignal.timeout(5500),
     headers:{Accept:image?"image/jpeg,image/webp":"text/html","Accept-Language":"en-US,en;q=0.8"}});
+  if(res.status>=300 && res.status<400){
+    await res.body?.cancel();
+    const next=new URL(res.headers.get("location")||"/",url);
+    if(followId && next.origin==="https://www.ebay.com" && !next.username && !next.password &&
+        (/^\/p\/\d+\/?$/.test(next.pathname) && next.searchParams.get("iid")===followId ||
+         /^\/itm\/(?:[^/]+\/)?(\d+)\/?$/.exec(next.pathname)?.[1]===followId))return read(next.href);
+    throw Error(/captcha|challenge|splash|signin/i.test(next.pathname)?"verification":"redirect");
+  }
   const type=(res.headers.get("content-type")||"").split(";")[0].trim().toLowerCase();
   const limit=image?2600000:4100000;
   if(!res.ok || (image?!["image/jpeg","image/webp","image/png"].includes(type):type!=="text/html") ||
      Number(res.headers.get("content-length"))>limit){
-    await res.body?.cancel();return null;
+    await res.body?.cancel();throw Error(res.ok?"format":"http-"+res.status);
   }
   let count=0;const chunks=[];
   for await(const part of res.body){
     count+=part.length;
-    if(count>limit)return null;
+    if(count>limit)throw Error("size");
     chunks.push(part);
   }
   const data=Buffer.concat(chunks);
@@ -38,6 +46,7 @@ module.exports=async function handler(req,res){
     if(image){
       const photo=await read("https://i.ebayimg.com/images/g/"+image+"/s-l1200.jpg",true);
       if(!photo)return res.status(404).end();
+      if(req.query.info==="1")return res.status(200).json({type:photo.type,bytes:photo.data.length});
       res.setHeader("Content-Type",photo.type);
       res.setHeader("Cache-Control","public, max-age=86400, s-maxage=604800");
       return res.status(200).send(photo.data);
@@ -49,10 +58,14 @@ module.exports=async function handler(req,res){
       if(!hit)return res.status(200).json({keys:[],status:page?"no-unique-item":"unavailable"});
       item=hit.id; keys=hit.keys;
     }
-    const page=await read("https://www.ebay.com/itm/"+item).catch(()=>null);
+    const page=await read("https://www.ebay.com/itm/"+item,false,item).catch(err=>{if(!keys.length)throw err;return null;});
     const photos=page?gallery(page,item):[];
     keys=[...new Set([...photos,...keys])].filter(k=>imageKey.test(k)).slice(0,6);
     if(keys.length && id)res.setHeader("Cache-Control","public, max-age=900, s-maxage=3600");
     return res.status(200).json({id:item,keys,status:keys.length?"found":page?"no-gallery":"unavailable"});
-  } catch(_) {return res.status(200).json({status:"unavailable",keys:[]});}
+  } catch(err) {
+    const status=/^(verification|redirect|format|http-\d{3}|size)$/.test(err.message)?err.message:
+      err.name==="TimeoutError"?"timeout":"unavailable";
+    return res.status(image?404:200).json({status,keys:[]});
+  }
 };

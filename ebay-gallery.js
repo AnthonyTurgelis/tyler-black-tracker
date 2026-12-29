@@ -33,7 +33,7 @@
     if (match) keys.add(match[1]);
   }
   function pictures(keys,a) {
-    for (const k of ["src","data-src","data-zoom-src","data-lazy-src","data-image-src"]) add(keys,a[k]);
+    for (const k of ["src","data-src","data-zoom","data-zoom-src","data-lazy-src","data-image-src"]) add(keys,a[k]);
     for (const k of ["srcset","data-srcset"]) {
       if (a[k]) for (const entry of a[k].split(",")) add(keys,entry.trim().split(/\s+/)[0]);
     }
@@ -44,7 +44,7 @@
   const skip = /(?:^|[\s_-])(?:ads?|advert\w*|sponsored|promoted|merch\w*|recommend\w*|similar|related|also|crosssell|seller|avatar|profile|logo|store)(?:$|[\s_-])/i;
   const empty = /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/;
   function walk(html, visit) {
-    const tokens = /<!--[^]*?-->|<\/?[a-z][\w:-]*(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\s*\/?>/gi;
+    const tokens = /<!--(?:[^]*?-->|[^]*$)|<\/?[a-z][\w:-]*(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>/gi;
     const stack = [{}];
     let last = 0, token;
     while ((token = tokens.exec(html))) {
@@ -60,12 +60,13 @@
         continue;
       }
       const a = Object.create(null);
-      for (const m of raw.matchAll(/\s+([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
+      for (const m of raw.matchAll(/\s([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g)) {
         const k = m[1].toLowerCase();
         if (!(k in a)) a[k] = decode(m[2] ?? m[3] ?? m[4]);
       }
       const marker = [a.class,a.id,a["data-testid"],a["data-module"]].join(" ").trim();
-      const node = {tag,skip:parent.skip || skip.test(marker),text:parent.text};
+      const section = /^(?:div|section|aside|article|ul)$/.test(tag) && a["aria-label"];
+      const node = {tag,skip:parent.skip || skip.test(marker) || (section && skip.test(section)),text:parent.text};
       if (/^(?:script|style|textarea|template|noscript|iframe)$/.test(tag)) {
         const end = new RegExp("</"+tag+"\\s*>","ig");
         end.lastIndex = last;
@@ -84,7 +85,7 @@
   function gallery(html,itemId) {
     const id = String(itemId), keys = new Set(), products = [];
     if (!numeric.test(id) || typeof html !== "string") return [];
-    let wrongPage = false;
+    let canonical = false, wrongPage = false;
     walk(html,(n,parent,a,marker,body) => {
       const tag = n.tag;
       if (tag === "script") {
@@ -96,20 +97,27 @@
         } catch (_) { /* Not valid JSON-LD. */ }
         return;
       }
+      const linked = item(a.href) || a["data-itemid"] || a["data-item-id"];
+      if ((tag !== "link" && linked && linked !== id) || /(?:^|\s)s-(?:card|item)(?:__|\s|$)/i.test(marker)) { n.skip = true; return; }
       const name = (a.property || a.name || "").toLowerCase();
       if (tag === "meta" && /^og:image(?::(?:url|secure_url))?$/.test(name)) add(keys,a.content);
       if ((tag === "link" && /^canonical$/i.test(a.rel)) || (tag === "meta" && name === "og:url")) {
+        canonical = true;
         if (item(tag === "link" ? a.href : a.content) !== id) wrongPage = true;
       }
-      const linked = item(a.href) || a["data-itemid"] || a["data-item-id"];
-      if ((linked && linked !== id) || /(?:^|\s)s-(?:card|item)(?:__|\s|$)/i.test(marker)) { n.skip = true; return; }
-      n.main = parent.main || /(?:^|\s)(?:ux-image-(?:carousel|filmstrip|grid|magnify|viewer)[\w-]*|icImg|mainImgHldr|vi_main_img_fs[\w-]*|PicturePanel|image-carousel)(?:\s|$)/i.test(marker);
-      if (n.main && (tag === "img" || tag === "source")) pictures(keys,a);
+      n.main = parent.main || /(?:^|\s)(?:ux-image-(?:carousel|filmstrip|grid|magnify|viewer|gallery)[\w-]*|icImg|mainImgHldr|vi_main_img_fs[\w-]*|PicturePanel|image-carousel|x-photos-min-view)(?:\s|$)/i.test(marker);
+      n.product = a.itemtype ? /^https?:\/\/schema\.org\/Product$/i.test(a.itemtype) : parent.product;
+      const image = n.product && a.itemprop === "image";
+      if ((n.main || image) && (tag === "img" || tag === "source")) pictures(keys,a);
+      if (image && tag === "meta") add(keys,a.content);
     });
     if (wrongPage) return [];
     for (const p of products) {
-      const urls = [p.url,p["@id"],...[].concat(p.offers || []).map(o=>o?.url)];
+      const urls = [p.url,...[].concat(p.offers || []).map(o=>o?.url)].filter(Boolean);
+      if (urls.some(url=>!item(url))) continue;
+      urls.push(p["@id"]);
       const ids = urls.map(item).filter(Boolean);
+      if (!canonical && products.length === 1 && ids.some(v=>v !== id)) return [];
       if (ids.length ? ids.some(v=>v !== id) : products.length !== 1) continue;
       for (const image of [].concat(p.image || [])) {
         add(keys,typeof image === "string" ? image : image?.contentUrl || image?.url);
