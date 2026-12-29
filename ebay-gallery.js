@@ -29,7 +29,7 @@
   // Only the opaque key can escape this module, never an image URL or query.
   function add(keys,url) {
     if (typeof url !== "string") return;
-    const match = url.trim().match(/^(?:https?:)?\/\/i\.ebayimg\.com\/images\/g\/([\w~-]{1,96})\/s-l\d{1,5}\.(?:webp|jpe?g|png|avif|gif)(?:[?#][^\s]*)?$/i);
+    const match = url.trim().match(/^(?:https?:)?\/\/i\.ebayimg\.com\/(?:thumbs\/)?images\/g\/([\w~-]{1,96})\/s-l\d{1,5}\.(?:webp|jpe?g|png|avif|gif)(?:[?#][^\s]*)?$/i);
     if (match) keys.add(match[1]);
   }
   function pictures(keys,a) {
@@ -131,7 +131,7 @@
     const target = normalize(title), groups = [];
     if (!target) return null;
     function group() {
-      const g = {ids:new Set(),keys:new Set(),titles:[],labels:[]};
+      const g = {ids:new Set(),keys:new Set(),titles:[],labels:[],prices:[],shipping:[]};
       groups.push(g);
       return g;
     }
@@ -146,22 +146,32 @@
         g.labels.push({value:a["aria-label"] || a.title || ""},n.text={value:""});
       }
       if (/(?:^|\s)s-(?:card|item)__title(?:\s|$)/.test(marker)) g.titles.push(n.text={value:""});
+      if (/(?:^|\s)s-(?:card|item)__price(?:\s|$)/.test(marker)) g.prices.push(n.text={value:""});
+      if (/(?:^|\s)s-(?:card|item)__(?:shipping|delivery|logisticsCost)(?:\s|$)/.test(marker)) g.shipping.push(n.text={value:""});
       n.media = id || parent.media || /(?:^|\s)s-(?:card|item)__(?:image|media|img)/.test(marker);
       if (n.tag === "img" || n.tag === "source") {
         if (a.alt) g.labels.push({value:a.alt});
         if (n.media || normalize(a.alt) === target) pictures(g.keys,a);
       }
     });
-    const ids = new Set(), keys = new Set();
+    const ids = new Set(), keys = new Set(), prices = new Set(), shipping = new Set();
     for (const g of groups) {
       if (!(g.titles.length ? g.titles : g.labels).some(t=>normalize(t.value) === target)) continue;
       if (g.ids.size > 1) return null;
       if (g.ids.size === 1) {
         ids.add([...g.ids][0]);
         for (const key of g.keys) keys.add(key);
+        for (const t of g.prices) prices.add(normalize(t.value));
+        for (const t of g.shipping) shipping.add(normalize(t.value));
       }
     }
-    return ids.size === 1 ? {id:[...ids][0],keys:[...keys]} : null;
+    if (ids.size !== 1) return null;
+    const hit = {id:[...ids][0],keys:[...keys]};
+    if (prices.size === 1 && shipping.size === 1) {
+      hit.price = [...prices][0];
+      hit.shipping = [...shipping][0];
+    }
+    return hit;
   }
 
   if (typeof module !== "undefined" && module.exports) module.exports = {gallery,search};

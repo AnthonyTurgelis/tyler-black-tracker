@@ -110,3 +110,16 @@ test("gallery rejects conflicting product IDs and ignores recommendation regions
   </div>`;
   assert.deepEqual(gallery(html,id),["Product"]);
 });
+
+test("price and delivery must belong to the same exact title result",async t=>{
+  const html='<li class="s-card">'+anchor(id)+'<span class="s-card__price">C $6.25</span><span class="s-card__shipping">+C $1.25 delivery</span><div class="s-card__image"><img src="'+url("backPhoto123").replace("/images/","/thumbs/images/")+'"></div></li>';
+  const second=html.replace(id,other).replace(title,"Other player").replace("6.25","9.90");
+  assert.deepEqual(search(second+html,title),{id,keys:["backPhoto123"],price:"c $6.25",shipping:"+c $1.25 delivery"});
+  assert.equal(search(html+html.replace("6.25","9.90"),title).price,undefined);
+  const handler=require("../api/ebay-photos.js");
+  let result;
+  t.mock.method(globalThis,"fetch",async url=>new Response(url.includes("/sch/")?html.replace("Black","Tyler Black"):"<html></html>",{headers:{"content-type":"text/html"}}));
+  const res={setHeader(){},status(){return this},json(body){result=body}};
+  await handler({method:"GET",query:{q:title.replace("Black","Tyler Black")}},res);
+  assert.deepEqual(result.quote,{price:6.25,currency:"CAD",postage:1.25});
+});

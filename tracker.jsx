@@ -5539,11 +5539,13 @@ function COMCScannerPanel(props) {
           if(/(?:^|[\s_-])(?:seller|avatar|logo|icon|store|profile|related|similar|recommended|recommendations)(?:$|[\s_-])/i.test(node.getAttribute("class")||""))return;
           if(node===box)break;
         }
-        if(!groups.has(box))groups.set(box,{ids:new Set(),names:new Set(),keys:new Set()});
+        if(!groups.has(box))groups.set(box,{ids:new Set(),names:new Set(),keys:new Set(),headings:new Set()});
         var g=groups.get(box);
         if(id)g.ids.add(id);
         function name(value){var t=ebayCaption(value);if(captions.has(t))g.names.add(t);}
         if(!el.matches("img,source")){
+          if(el.matches(".s-card__title,.s-item__title") && ebayCaption(el.textContent))
+            g.headings.add(ebayCaption(el.textContent));
           name(el.textContent);name(el.getAttribute("aria-label"));name(el.getAttribute("title"));return;
         }
         var img=el.matches("img")?el:el.closest("picture")?.querySelector("img");
@@ -5554,15 +5556,26 @@ function COMCScannerPanel(props) {
         name(alt);
         if(!id && !captions.has(ebayCaption(alt)) && !el.closest('[class*="s-card__image"],[class*="s-card__media"],[class*="s-item__image"],[class*="s-item__img"]'))return;
         function photo(value){
-          var m=String(value||"").trim().match(/^(?:https?:)?\/\/i\.ebayimg\.com\/images\/g\/([\w~-]{1,96})\/s-l\d{1,5}\.(?:jpe?g|webp|avif|png)(?:[?#][^\s]*)?$/i);
+          var m=String(value||"").trim().match(/^(?:https?:)?\/\/i\.ebayimg\.com\/(?:thumbs\/)?images\/g\/([\w~-]{1,96})\/s-l\d{1,5}\.(?:jpe?g|webp|avif|png)(?:[?#][^\s]*)?$/i);
           if(m)g.keys.add(m[1]);
         }
         ["src","data-src","data-lazy-src"].forEach(k=>photo(el.getAttribute(k)));
         ["srcset","data-srcset"].forEach(k=>(el.getAttribute(k)||"").split(",").forEach(v=>photo(v.trim().split(/\s+/)[0])));
       });
+      // Clipboard fragments can omit the card wrapper around separate image
+      // and title anchors. Only merge them when both specify the same item.
+      var byItem=new Map();
       groups.forEach(function(g){
+        var key=g.ids.size===1 ? Array.from(g.ids)[0] : g;
+        if(!byItem.has(key)){byItem.set(key,g);return;}
+        var target=byItem.get(key);
+        ["keys","names","headings"].forEach(k=>g[k].forEach(v=>target[k].add(v)));
+      });
+      byItem.forEach(function(g){
         g.names.forEach(function(title){
-          links.push({title:title,id:Array.from(g.ids)[0],keys:Array.from(g.keys),ambiguous:g.ids.size>1 || g.names.size>1});
+          // An image alt or accessibility label cannot overrule the heading.
+          var conflict=g.headings.size && (g.headings.size!==1 || !g.headings.has(title));
+          links.push({title:title,id:Array.from(g.ids)[0],keys:Array.from(g.keys),ambiguous:conflict || g.ids.size>1 || g.names.size>1});
         });
       });
       return ebayTextWithLinks(text,links);
