@@ -45,7 +45,8 @@ module.exports=async function handler(req,res){
     (image!==undefined && (typeof image!=="string" || !imageKey.test(image))))return res.status(400).end();
   try {
     if(image){
-      const photo=await read("https://i.ebayimg.com/images/g/"+image+"/s-l1200.jpg",true);
+      const size=req.query.preview==="1"?"500":"1200";
+      const photo=await read("https://i.ebayimg.com/images/g/"+image+"/s-l"+size+".jpg",true);
       if(!photo)return res.status(404).end();
       if(req.query.info==="1")return res.status(200).json({type:photo.type,bytes:photo.data.length});
       res.setHeader("Content-Type",photo.type);

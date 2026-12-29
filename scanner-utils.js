@@ -284,6 +284,10 @@
   function receiptPipe(text){
     return String(text||"").split(/\r?\n/).some(function(line){
       var fields=line.split("|");
+      // A pipe-separated listing can put a four-digit release year where
+      // the receipt format normally has an amount.
+      if (/^(?:19|20)\d\d$/.test((fields[1]||"").trim()) &&
+          !/\d[.\s,\/-]\d|\b(?:19|20)\d\d\b/.test(fields[2]||"")) return false;
       return fields.length>=3 && /^(?:[A-Z]{1,3}\s*)?[$£€¥]?\s*\d[\d,.]*(?:\s*[A-Z]{3})?$/i.test(fields[1].trim()) &&
         (/\d[.\s,\/-]\d|\b(?:19|20)\d\d\b/.test(fields[2]) || !!(fields[3]||"").trim());
     });

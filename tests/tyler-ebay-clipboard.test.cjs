@@ -525,3 +525,75 @@ for(const [format,write] of Object.entries({
     }
   });
 }
+
+test("release-specific wording and pipe-separated titles survive a whole page",()=>{
+  const cases=[
+    ["Tyler Black | 2024 | Topps Update Series | #US144 | Rookie Card | Brewers",1299],
+    ["2024 Topps: Update-1989/35th #89US-11 Tyler Black (RC)/Brewers/3B",1301],
+    ["2022 Topps Pro Debut#PD-180Tyler Black",488],
+    ["TYLER BLACK_2024 TOPPS HERITAGE HIGH NUMBER ROOKIE CARD_MILWAUKEE BREWERS_#578",1215],
+    ["2021 Bowman Chrome 1st Sapphire Refractor BDC 200 Tyler Black Rookie Card",68],
+    ["2024 Topps Update Tyler Black Black Ray Wave #USC174 03/10 Rookie Card",1096],
+    ["Tyler Black 2024 Topps Chrome Update #USC124 X-Tractor",1182],
+    ["2024 Panini Donruss Optic Blue Velocity Tyler Black #120",731],
+    ["2021 Bowman Draft Tyler Black 1st Edition Blue /150",61],
+    ["2024 Topps Update Tyler Black #US144 plus base",null],
+    ["(2) 2021 Bowman Draft #BD-200 Tyler Black",null],
+    ["2021 Bowman Draft # BDC200 Tyler Black #XYZ-999",null],
+    ["2024 Topps Chrome Update Tyler Black #USC174 #SSC-19",null],
+    ["2021 Tyler Black Bowman Chrome Draft Blue Wave Auto #/99 PSA 10/10",null]
+  ];
+  const input=cases.map(([t])=>t+"\n"+label+"\n"+detail).join("\n");
+  const result=scanner.replay(input);
+  assert.equal(result.length,cases.length);
+  result.forEach((r,i)=>{
+    assert.equal(exact(r),cases[i][1],r.raw);
+    assert.equal(r.parsed.recordType,"listing");
+    assert.equal(r.parsed.totalPrice,"7.50");
+    assert.ok(!r.match?.photo && !r.match?.override);
+  });
+});
+test("complete ordered wrappers keep separate photos for identical titles",()=>{
+  const input=[title,label,detail,title,label,detail].join("\n");
+  const refs=["frontPhoto111","frontPhoto222"].map((key,i)=>({title,wrapped:true,id:String(123450000000+i),keys:[key]}));
+  const rows=scanner.replay(scanner.ebayTextWithLinks(input,refs));
+  assert.equal(rows.length,2);
+  rows.forEach((r,i)=>{
+    assert.equal(r.parsed.itemId,refs[i].id);
+    assert.deepEqual(photos.keys(r.parsed.currencyText),refs[i].keys);
+    assert.equal(r.parsed.totalPrice,"7.50");
+  });
+  assert.equal(scanner.ebayTextWithLinks(input,refs.slice(1)),input);
+});
+test("an identified photo conflict overrides an apparent exact match only on that listing",()=>{
+  const [id,key,caption,prior,verified]=require("../reviewed-photos.js").find(r=>r[3] && r[4]);
+  const text=caption+"\n"+label+"\n"+detail;
+  const link=(id,key)=>scanner.replay(scanner.ebayTextWithLinks(text,[{title:caption,id,keys:[key]}]))[0];
+  const row=link(id,key);
+  const check=(row,blocked={})=>photos.reviewedRows([row],scanner.cards,blocked)[0];
+  assert.equal(exact(row),prior);
+  assert.equal(exact(check(row)),verified);
+  assert.equal(check(row).match.photo.item,id);
+  assert.equal(check(row).parsed.totalPrice,row.parsed.totalPrice);
+  for(const other of [link("123450000000",key),link(id,"otherKey1234"),
+    {...row,match:{...row.match,override:true}},{...row,parsed:{...row.parsed,recordType:"purchase"}}])
+    assert.equal(check(other),other);
+  assert.equal(check(row,{[caption]:true}),row);
+});
+test("copied fronts work without gallery access, one opposite pose blocks a bad title",async()=>{
+  const titles=["2024 Topps Chrome Update Tyler Black #USC74 X-Fractor","2024 Topps Update Tyler Black #US144"];
+  const links=titles.map((title,i)=>({title,id:String(123450000000+i),keys:["newFrontPhoto"+i]}));
+  const rows=scanner.replay(scanner.ebayTextWithLinks(titles.map(t=>t+"\n"+label+"\n"+detail).join("\n"),links));
+  assert.equal(exact(rows[0]),null);
+  assert.equal(exact(rows[1]),1299);
+  let results=[],calls=0;
+  await photos.scan({...setup,rows,lookup:async()=>{calls++;return {keys:[],status:"http-403"};},
+    compare:(img,a,b)=>["USC174","US150"].includes(a.cardNumber)?0:1,
+    onResult:(i,r)=>results[i]=r});
+  assert.equal(calls,1);
+  assert.equal(exact(results[0]),1183);
+  assert.equal(exact(results[1]),null);
+  assert.match(results[1].photoStatus,/conflicts/);
+  assert.equal(results[0].parsed.totalPrice,rows[0].parsed.totalPrice);
+  assert.deepEqual(photos.pending(results),[]);
+});

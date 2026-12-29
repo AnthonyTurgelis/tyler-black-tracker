@@ -12,11 +12,85 @@
   function keys(text){
     return unique(Array.from(String(text||"").matchAll(/(?:^|\s)https:\/\/i\.ebayimg\.com\/(?:thumbs\/)?images\/g\/([\w~-]{8,80})\/s-l\d+\.(?:jpg|jpeg|webp|png|avif)(?=$|[\s?#])/gi),m=>m[1]));
   }
+  const reviewed=root ? root.TBReviewedPhotos||[] : require("./reviewed-photos.js");
+  const byPhoto=new Map(),byItem=new Map(),byTitle=new Map();
+  const normalize=t=>String(t||"").normalize("NFKC").replace(/[‐‑‒–—]/g,"-").replace(/\s+/g," ").trim().toLowerCase();
+  for(const record of reviewed){
+    const [id,key,title]=record;
+    byPhoto.set(key,record);byItem.set(id,record);
+    const caption=normalize(title);
+    if(!byTitle.has(caption))byTitle.set(caption,[]);
+    byTitle.get(caption).push(record);
+  }
+  function hold(row,status){
+    const parsed={...row.parsed,matchReview:status,photoByOffer:true};
+    delete parsed.matchOptions;
+    return {...row,parsed,match:null,photoStatus:status,photoChecked:true};
+  }
+  // A reviewed photo is independent of a seller's description. Never carry
+  // its assignment to a second listing with the same caption. A replaced
+  // image invalidates the review. An unlinked conflicting quote can only
+  // prevent a match, never establish one.
+  function reviewedRows(rows,cards,blocked){
+    if(rows.some(r=>r.parsed?.recordType==="purchase" || r.parsed?.kind==="purchase"))return rows;
+    return rows.map(row=>{
+      const p=row.parsed,m=row.match;
+      if(!p || p.source!=="eBay" || p.recordType!=="listing" || m?.override || m?.photo ||
+         p.needsSourceReview || p.conflictingItemIds || blocked?.[p.rawSet?.trim()])return row;
+      const item=String(p.itemId||p.sourceItemId||""), list=keys(p.currencyText),title=normalize(p.rawSet);
+      const rec=list.length?byPhoto.get(list[0]):item?byItem.get(item):null;
+      if(!rec){
+        if(!item && !list.length && m?.score>=90 && p.price && byTitle.get(title)?.some(r=>
+          r[3]===m.card.id && r[4]!==r[3] && r[5].some(q=>q[0]===p.currency && q[1]===Math.round(Number(p.price)*100) &&
+          q[2]===(p.shippingNum==null?null:Math.round(p.shippingNum*100)) && q[3]===p.listingType)))
+          return hold(row,"Listing photo conflicts with title");
+        return row;
+      }
+      const [id,key,caption,prior,target]=rec;
+      if((item && item!==id) || normalize(caption)!==title || (m?.score>=90 && m.card.id!==prior))return row;
+      const c=target && cards.find(c=>c.id===target);
+      if(!c || c.archived || c.isTestCard || c.checklistAliasOf || c.unresolvedPlate || c.isCustom ||
+        c.verification==="unverified" || +c.copies===1 || p.conflictingRuns || p.conflictingYears ||
+        p.printRun && +p.printRun!==+c.copies)
+        return hold(row,"Listing photo conflicts with title");
+      return apply(row,{card:c,number:c.cardNumber,run:String(c.copies||""),url:imageURL(key),item:id,reason:"Verified listing photo #"+c.cardNumber});
+    });
+  }
+
+  // Check explicit numbers as well as missing ones. A pose contradiction can
+  // suspend a result but cannot establish a different finish, variation or run.
+  function verifyFront(row){
+    const p=row.parsed,m=row.match,c=m?.card;
+    return m?.score>=90 && !m.variantMismatch && c && /^2024 Topps (?:Chrome )?Update$/.test(c.product) &&
+      /^(?:US144|US150|USC124|USC174)$/.test(c.cardNumber) && !p.isAuto && +c.copies!==1 &&
+      !/\b(?:variation|sp|ssp|mirror|auto|autograph|error|proof|reprint|plate)\b/i.test(p.rawSet+" "+c.cardSet) &&
+      keys(p.currencyText).length===1;
+  }
+  // Try both printed numbers against the ordinary matcher. Both alternatives
+  // must describe the same release, finish and run, with no variation cues.
+  function photoChoices(p,cards,matchTitle){
+    if(p.year!=="2024" || (p.matchOptions?.length===2 && !p.cardNo) ||
+       !/\b(?:chrome|update|sapphire)\b/i.test(p.rawSet) ||
+       /\b(?:debut|variation|auto|autograph|ssp|sp|error|proof|plate|lot|bundle|mirror|custom|signed)\b/i.test(p.rawSet) ||
+       p.conflictingRuns || p.conflictingYears || p.isAuto || +p.printRun===1 ||
+       /^(?:Check listing|Multiple|Conflicting|Check serial)/.test(p.matchReview||""))return p;
+    const chrome=/\bchrome\b/i.test(p.rawSet),sapphire=/\bsapphire\b/i.test(p.rawSet);
+    const typo=chrome && !sapphire && /\bUSC[- ]?74\b/i.test(p.rawSet) && !/\bUSC[- ]?\d{3}\b/i.test(p.rawSet);
+    if((p.cardNo || p.cardNoClean) && !typo)return p;
+    const raw=typo?p.rawSet.replace(/#?\bUSC[- ]?74\b/i,"").trim():p.rawSet;
+    const nums=sapphire?["USCS144","USCS150"]:chrome?["USC174","USC124"]:["US144","US150"];
+    const matches=nums.map(n=>matchTitle(raw+" #"+n));
+    if(matches.some((m,i)=>!m || m.score!==100 || m.override || m.variantMismatch ||
+       m.card?.cardNumber!==nums[i] || (p.matchOptions?.length && !p.matchOptions.includes(m.card.id)) ||
+       p.printRun && +m.card.copies!==+p.printRun))return p;
+    const candidate={...p,cardNo:"",cardNoClean:"",rawSet:raw,matchReview:"",matchOptions:matches.map(m=>m.card.id)};
+    return referencePair(candidate,cards)?candidate:p;
+  }
   function eligible(row,blocked){
     const p=row?.parsed,m=row?.match;
     return !!p && p.source==="eBay" && p.recordType==="listing" && p.kind!=="purchase" &&
       !p.needsSourceReview && !p.conflictingItemIds && !blocked?.[(p.rawSet||"").trim()] &&
-      /\btyler\s+black\b/i.test(p.rawSet) && !m?.override && !(m?.score>=90 && !m.variantMismatch);
+      /\btyler\s+black\b/i.test(p.rawSet) && !row.photoChecked && !m?.override && !m?.photo && (!(m?.score>=90 && !m.variantMismatch) || verifyFront(row));
   }
   function pending(rows,blocked){
     if(rows.some(r=>r.parsed?.recordType==="purchase" || r.parsed?.kind==="purchase"))return [];
@@ -44,9 +118,9 @@
       return await (path.startsWith("image=")?res.blob():res.json());
     }finally{clearTimeout(timer);signal?.removeEventListener("abort",abort);}
   }
-  async function image(key,signal){
+  async function image(key,signal,preview=false){
     if(!keyOK(key))throw Error("Bad photo key");
-    const blob=await request("image="+encodeURIComponent(key),signal);
+    const blob=await request("image="+encodeURIComponent(key)+(preview?"&preview=1":""),signal);
     if(typeof createImageBitmap==="function")return createImageBitmap(blob);
     const url=URL.createObjectURL(blob);
     try{const img=new Image();img.src=url;await img.decode();return img;}
@@ -138,7 +212,8 @@
     if(!a.cardNumber || !b.cardNumber || a.cardNumber===b.cardNumber ||
        a.product!==b.product || a.cardSet!==b.cardSet || a.copies!==b.copies)return null;
     const refs=pair.map(c=>{
-      const ref=/^2024 Topps (Chrome )?Update$/.test(c.product) && frontMatcher?.reference(c.cardNumber);
+      const ref=/^2024 Topps (Chrome )?Update$/.test(c.product) && frontMatcher?.reference(c.cardNumber) ||
+        c.product==="2024 Topps Chrome Update Sapphire Edition" && frontMatcher?.reference(c.cardNumber==="USCS144"?"USC174":c.cardNumber==="USCS150"?"USC124":"");
       if(ref)return {ref,number:c.cardNumber};
       const key=(photos?.(c.id)||[]).filter(x=>x.side==="front").flatMap(x=>keys(x.url))[0];
       return {key,number:c.cardNumber};
@@ -160,6 +235,16 @@
                        load=image,createWorker=worker,read=readPhoto,makeCanvas=canvas,
                        compare=frontMatcher?.compare}){
     const queue=pending(rows,blocked);
+    // Finish fast front-only checks before starting the OCR queue. A copied
+    // front is usable even when eBay withholds the listing HTML.
+    const quick=[],deferred=[];
+    for(const i of queue){
+      const row=rows[i],p=row.parsed,list=keys(p.currencyText);
+      if(verifyFront(row)) {quick.push({i,list,verify:true});continue;}
+      const candidate=photoChoices(p,cards,matchTitle);
+      if(list.length===1 && referencePair(candidate,cards,photos))quick.push({i,list,candidate});
+      else deferred.push({i,candidate});
+    }
     const refs=new Map(), readings=new Map(), titles=new Map();
     for(const row of rows){
       const t=row.parsed?.rawSet?.toLowerCase();
@@ -169,7 +254,7 @@
       if(!refs.has(k))refs.set(k,load(k,signal).catch(()=>null));
       return refs.get(k);
     };
-    let engine,disabled=false;
+    let engine,disabled=false,failures=0;
     const stop=()=>{const w=engine;engine=null;w?.terminate();};
     signal?.addEventListener("abort",stop,{once:true});
     async function observe(key,img,needRun){
@@ -183,10 +268,11 @@
           catch(e){Promise.resolve(opening).then(w=>w.terminate()).catch(()=>{});throw e;}
         }
         const obs=await read(img,engine,imageURL(key),makeCanvas,signal,needRun);
-        readings.set(cacheKey,obs);
+        failures=0;readings.set(cacheKey,obs);
         return obs;
-      }catch(e){stop();disabled=true;return [];}
+      }catch(e){stop();disabled=(++failures>=2);return [];}
     }
+    let galleryBlocked=false;
     async function locate(p){
       const id=String(p.itemId||p.sourceItemId||""),paste=keys(p.currencyText);
       const title=p.rawSet.trim();
@@ -194,9 +280,10 @@
         title.length>=15 && title.length<=120 && /\b20[12]\d\b/.test(title) &&
         !/[<>@\u0000-\u001f]|:\/\/|\b(?:order|receipt|ship to|phone|email)\b/i.test(title);
       let remote;
-      if(itemOK(id) && paste.length<2 || query){
+      if(!galleryBlocked && (itemOK(id) && paste.length<2 || query)){
         try{
           const r=await lookup(id?"id="+id:"q="+encodeURIComponent(title),signal);
+          if(/^(?:http-403|http-429|verification)$/.test(r.status))galleryBlocked=true;
           const q=r.quote;
           const sameListing=id ? String(r.id)===id :
             q && p.kind==="asking" && p.price && p.shippingNum!=null && !p.currencyEvidence?.needsReview &&
@@ -248,15 +335,59 @@
       return {status:!loaded?"Photo unavailable":disabled && !observed.length?"Photo unreadable":"Photo inconclusive"};
     }
     try{
-      // Two concurrent lookups at most, and only one OCR worker per scan.
-      const work=i=>locate(rows[i].parsed).catch(()=>({list:[]}));
-      let next=queue.length && !signal?.aborted ? work(queue[0]) : null;
-      for(let at=0;at<queue.length && !signal?.aborted;at++){
-        const index=queue[at],located=await next;
+      let cursor=0;
+      async function fast(){
+        while(cursor<quick.length && !signal?.aborted){
+          const {i,list,candidate,verify}=quick[cursor++], row=rows[i];
+          const key=list[0], p=row.parsed, item=p.itemId||p.sourceItemId||"";
+          let img,updated;
+          try{
+            img=await load(key,signal,true);
+            if(signal?.aborted)return;
+            if(verify){
+              const num=row.match.card.cardNumber;
+              const pair=num.startsWith("USC")?["USC174","USC124"]:["US144","US150"];
+              const result=compare(img,frontMatcher.reference(pair[0]),frontMatcher.reference(pair[1]),makeCanvas);
+              updated=pair[result] && pair[result]!==num?hold(row,"Photo conflicts with #"+num):{...row,photoChecked:true};
+            }else{
+              const pair=referencePair(candidate,cards,photos);
+              const [a,b]=await Promise.all(pair.map(r=>r.ref || reference(r.key)));
+              const n=a && b ? pair[compare(img,a,b,makeCanvas)]?.number : null;
+              const found=n && evidence.resolve(candidate,cards,[],matchTitle,n);
+              if(found)updated=apply(row,{...found,url:imageURL(key),item});
+            }
+          }catch(e){/* A failed front check cannot change an exact text result. */}
+          finally{img?.close?.();}
+          if(signal?.aborted)return;
+          if(updated || verify)onResult(i,updated||row);
+          else deferred.push({i,candidate});
+        }
+      }
+      // Preserve independent backs and their veto power when present. With
+      // just a copied front, check the gallery for a conflicting printed code
+      // if the service can supply it before committing the photo result.
+      quick.sort((a,b)=>Number(!!a.verify)-Number(!!b.verify));
+      const probes=quick.filter(job=>!job.verify && itemOK(rows[job.i].parsed.itemId));
+      if(probes.length && !signal?.aborted){
+        const first=probes[0],found=await locate(rows[first.i].parsed);
+        if(!galleryBlocked){
+          for(const job of probes){
+            job.remote=job===first?found:null;
+            deferred.push(job);
+          }
+          const skip=new Set(probes);
+          for(let i=quick.length-1;i>=0;i--)if(skip.has(quick[i]))quick.splice(i,1);
+        }
+      }
+      await Promise.all([fast(),fast(),fast()]);
+      const work=job=>job.remote || locate(rows[job.i].parsed).catch(()=>({list:[]}));
+      let next=deferred.length && !signal?.aborted ? work(deferred[0]) : null;
+      for(let at=0;at<deferred.length && !signal?.aborted;at++){
+        const {i:index,candidate}=deferred[at],located=await next;
         if(signal?.aborted)break;
-        next=at+1<queue.length ? work(queue[at+1]) : null;
+        next=at+1<deferred.length ? work(deferred[at+1]) : null;
         let result;
-        try{result=await check(rows[index].parsed,located);}
+        try{result=await check(candidate,located);}
         catch(e){result={status:"Photo unavailable"};}
         if(!signal?.aborted)onResult(index,apply(rows[index],result));
       }
@@ -265,7 +396,7 @@
       for(const task of refs.values())task.then(img=>img?.close?.());
     }
   }
-  const api={scan,pending,readPhoto,extract,keys,referencePair};
+  const api={scan,pending,reviewedRows,verifyFront,readPhoto,extract,keys,referencePair};
   if(typeof module!=="undefined" && module.exports)module.exports=api;
   if(root)root.TBScannerPhotos=api;
 })(typeof window!=="undefined"?window:null);
