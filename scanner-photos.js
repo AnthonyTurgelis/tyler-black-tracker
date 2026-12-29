@@ -46,14 +46,35 @@
           return hold(row,"Listing photo conflicts with title");
         return row;
       }
-      const [id,key,caption,prior,target]=rec;
-      if((item && item!==id) || normalize(caption)!==title || (m?.score>=90 && m.card.id!==prior))return row;
+      const [id,key,caption,prior,target,quotes,review]=rec;
+      if((item && item!==id) || normalize(caption)!==title || (m?.score>=90 && m.card.id!==prior && m.card.id!==target))return row;
       const c=target && cards.find(c=>c.id===target);
-      if(!c || c.archived || c.isTestCard || c.checklistAliasOf || c.unresolvedPlate || c.isCustom ||
-        c.verification==="unverified" || +c.copies===1 || p.conflictingRuns || p.conflictingYears ||
-        p.printRun && +p.printRun!==+c.copies)
+      // Private additions can be edited or removed. Require the exact public
+      // checklist identity observed during review, not just the numeric ID.
+      const bound=c && review?.ref && [c.product,c.cardNumber,c.cardSet,String(c.copies||"")].every((v,i)=>v===review.ref[i]);
+      const changed=review && !bound;
+      const photoMatches=list.length===1 && list[0]===key;
+      const special=c && (c.isCustom || +c.copies===1);
+      const correctedRun=bound && photoMatches && review.listedRun && String(p.printRun)===review.listedRun;
+      // A photographed manufacturer label may identify an existing
+      // provisional proof. The catalogue verification flag stays untouched.
+      const proofLabel=bound && review.unsignedProof && photoMatches && item===id &&
+        c.isCustom && c.signature==="unsigned" && +c.copies===1 && /proof/i.test(c.cardSet);
+      if(!c || c.archived || c.isTestCard || c.checklistAliasOf || c.unresolvedPlate || changed ||
+        (special && (!bound || !photoMatches)) || (c.verification==="unverified" && !proofLabel) || (p.conflictingRuns && !(correctedRun && review.multiple && item===id)) || p.conflictingYears ||
+        (p.printRun && +p.printRun!==+c.copies && !correctedRun && !(bound && !c.copies && photoMatches)))
         return hold(row,"Listing photo conflicts with title");
-      return apply(row,{card:c,number:c.cardNumber,run:String(c.copies||""),url:imageURL(key),item:id,reason:"Verified listing photo #"+c.cardNumber});
+      const result=apply(row,{card:c,number:c.cardNumber,run:String(c.copies||""),url:imageURL(key),item:id,reason:"Verified listing photo #"+c.cardNumber});
+      if(bound){
+        result.parsed.signedBase=!!review.signed;
+        result.parsed.isAuto=!!review.signed || c.signature==="signed" || c.isAuto==="Yes";
+        if(proofLabel)result.match.photo.reason="Photographed proof label · provisional catalogue entry";
+        if(review.multiple)result.parsed.conflictingRuns=false;
+        if(review.serial!=null)result.parsed.serial=review.serial;
+        else if(correctedRun)result.parsed.serial="";
+        if(!c.copies && p.printRun)result.parsed.printRun="";
+      }
+      return result;
     });
   }
 

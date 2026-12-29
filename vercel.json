@@ -1,18 +1,24 @@
 {
-  "buildCommand": "node --test tests/*.test.cjs && node scripts/ocr-assets.cjs",
+  "buildCommand": "node --test tests/*.test.cjs && node scripts/ocr-assets.cjs && node scripts/check-browser.cjs && node scripts/live-clipboard.cjs",
   "outputDirectory": ".",
   "framework": null,
   "headers": [
     {
       "source": "/(.*)",
       "headers": [
-        { "key": "X-Content-Type-Options", "value": "nosniff" }
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        }
       ]
     },
     {
       "source": "/tracker.jsx",
       "headers": [
-        { "key": "Content-Type", "value": "text/plain; charset=utf-8" }
+        {
+          "key": "Content-Type",
+          "value": "text/plain; charset=utf-8"
+        }
       ]
     }
   ]

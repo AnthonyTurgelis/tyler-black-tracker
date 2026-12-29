@@ -2,6 +2,7 @@
 (function (root) {
   "use strict";
   var corrections = {
+    811: {cardSet:"Steel Lava Foil Silver",copies:"290",sourceUrl:"https://www.ebay.com/itm/147722563823",evidenceNotes:"Steel S-96 Silver Lava. The reverse reads 195/290. A separate example reads 75/290. The serials identify the reference copies only."},
     94: {copies:"25", sourceUrl:"https://www.ebay.com/itm/366692503928", evidenceNotes:"Front/back reference scan confirms FF-TB1 Flash Forward Green autograph, numbered 6/25. The photographed numerator belongs only to that reference copy; it is not the owner's serial."},
     95: {copies:"99", sourceUrl:"https://www.comc.com/item/116159628", evidenceNotes:"Actual COMC Flash Forward Navy autograph front/back scan identifies FF-TB1 and 32/99. Numerator is copy-specific."},
     98: {copies:"50", sourceUrl:"https://www.comc.com/item/273554571", evidenceNotes:"COMC Flash Forward Platinum Blue front/back scan shows FF-TB1 and 37/50. Numerator is copy-specific."},
