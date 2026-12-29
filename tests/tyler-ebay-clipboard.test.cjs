@@ -597,3 +597,50 @@ test("copied fronts work without gallery access, one opposite pose blocks a bad 
   assert.equal(results[0].parsed.totalPrice,rows[0].parsed.totalPrice);
   assert.deepEqual(photos.pending(results),[]);
 });
+
+test("seller terms use the release, card number and exact print run",()=>{
+  const pairs=[
+    ["2024 Leaf Trinity Mega Box #S-96 Tyler Black Steel Silver Lava Foil 195/290",811],
+    ["2024 Leaf Trinity Mega Box #S-96 Tyler Black Steel Silver Lava Foil 195/299",null],
+    ["2024 Tyler Black National Treasures RC Triple Patch /99",882],
+    ["2023 Choice Biloxi Shuckers Tyler Black",511],
+    ["2024 Topps Chrome Update Gold Radiating Rookies Tyler Black",1162],
+    ["2024 Topps Heritage #578 Tyler Black Aqua Border White Error RC",1218],
+    ["2021 Bowman Draft Chrome Tyler Black Auto #CDA-TB",11],
+    ["2022 Topps Pro Debut #PD-180 Auto Tyler Black",490],
+    ["2024 Topps Update Tyler Black Green /499",null]
+  ];
+  for(const [text,id] of pairs)assert.equal(exact({match:scanner.matchTitle(text)}),id,text);
+  assert.equal(Number(scanner.cards.find(c=>c.id===811).copies),290);
+});
+test("identified added signatures keep their own group and never replace factory autos",()=>{
+  const names=["2021 Bowman Draft #BD-200 Tyler Black Signed IP Auto","2021 Bowman Draft #BD-200 Tyler Black",
+    "2022 Topps Heritage Minors #136 Tyler Black Signed IP Auto","2024 Topps Update #US144 Tyler Black Signed COA Auto",
+    "2022 Topps Pro Debut #PD-180 Auto Tyler Black"];
+  const rows=scanner.replay(names.map(t=>t+"\n"+label+"\n"+detail).join("\n"));
+  assert.deepEqual(rows.map(exact),[2,2,481,1299,490]);
+  assert.deepEqual(rows.map(r=>!!r.parsed.signedBase),[true,false,true,true,false]);
+  assert.equal(scanner.groupScanOffers(rows,{}).length,5);
+});
+test("verified serial corrections require the exact image and leave price, overrides and title intact",()=>{
+  const known=require("../reviewed-photos.js");
+  for(const [item,answer,run,serial] of [
+    ["237259468451",333,"121","001"],["900123741458",519,"412",""],
+    ["206403549875",30,"499","485"],["226405617223",1302,"299","259"],
+    ["395451130014",20,"99","01"],["335792483980",283,"75","18"]]){
+    const [id,key,caption]=known.find(r=>r[0]===item);
+    const row=scanner.replay(scanner.ebayTextWithLinks(caption+"\n"+label+"\n"+detail,[{title:caption,id,keys:[key]}]))[0];
+    const review=(r,cards=scanner.cards)=>photos.reviewedRows([r],cards,{})[0];
+    const after=review(row);
+    assert.equal(exact(after),answer,caption);
+    assert.equal(after.parsed.serial,serial,caption);
+    assert.equal(String(after.parsed.printRun),run);
+    assert.equal(after.parsed.totalPrice,"7.50");
+    assert.equal(after.parsed.rawSet,caption);
+    assert.ok(after.parsed.photoByOffer);
+    const changed={...row,parsed:{...row.parsed,currencyText:row.parsed.currencyText.replace(key,"invalidNewFront")}};
+    assert.equal(review(changed),changed);
+    const altered=scanner.cards.map(c=>c.id===answer?{...c,cardNumber:"CHANGED"}:c);
+    assert.equal(exact(review(row,altered)),null);
+  }
+});
