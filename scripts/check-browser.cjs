@@ -55,7 +55,8 @@ const app=babel.transform(panelSrc,{presets:["react"]}).code;
       ["257909081336","DpcAAeSwtRZrKUgT","USC174","2024 Topps Chrome Update Blue RayWave Refractor 17/150 Tyler Black Rookie RC 9su"],
       ["277719713080","Pu4AAeSwTLlpjRdR","US144","2024 Topps Update Series - Tyler Black Orange Crackle Foilboard /299 Brewers !!!"],
       ["","","","2024 Topps Chrome Update Tyler Black Prism Refractor Milwaukee RC"],
-      ["","","US150","2024 Topps Update Tyler Black #US150 Gold 12/2024"]
+      ["","","US150","2024 Topps Update Tyler Black #US150 Gold 12/2024"],
+      ["366867189564","xNsAAeSwP-hqr-VP","","2024 Topps Update Tyler Black Green Crackle Foilboard /499 Brewers Test B"]
     ];
     await page.locator("textarea").first().waitFor({timeout:6000});
     await page.locator("textarea").first().evaluate((el,tests)=>{
@@ -64,7 +65,10 @@ const app=babel.transform(panelSrc,{presets:["react"]}).code;
       clip.setData("text/html",tests.map(([id,k,num,t],i)=>{
         if(!id)return '<div>'+t+'</div>';
         const cls=i%2?"s-item":"s-card",href='https://www.ebay.ca/itm/'+id+'?tracking=test';
-        return '<li class="'+cls+'"><a href="'+href+'"><img alt="'+t+'" src="https://i.ebayimg.com/images/g/'+k+'/s-l225.webp"></a><a href="'+href+'"><span class="'+cls+'__title">'+t+'</span></a></li>';
+        const img='<img alt="'+(i===1?'':t)+'" src="https://i.ebayimg.com/'+(i===0?'thumbs/':'')+'images/g/'+k+'/s-l225.webp">';
+        const second=i===8?'<img alt="back" src="https://i.ebayimg.com/images/g/icIAAeSwpttrMB9Z/s-l500.webp">':'';
+        const anchors='<a href="'+href+'">'+img+second+'</a><a href="'+href+'"><span class="'+cls+'__title">'+t+'</span></a>';
+        return i===1?anchors:'<li class="'+cls+'">'+anchors+'</li>';
       }).join(""));
       el.dispatchEvent(new ClipboardEvent("paste",{clipboardData:clip,bubbles:true,cancelable:true}));
     },tests);
@@ -75,6 +79,7 @@ const app=babel.transform(panelSrc,{presets:["react"]}).code;
     const out=await page.evaluate(tests=>window.snap.parsed.map((r,i)=>[i,tests[i][2],r.match?.score===100?r.match.card.cardNumber:"",r.match?.photo?.reason||r.photoStatus||"title",r.parsed.totalPrice]),tests);
     console.log("E2E-A",JSON.stringify(out.slice(0,4)));
     console.log("E2E-B",JSON.stringify(out.slice(4)));
+    console.log("E2E-RESULT",out.length===tests.length && out.every(x=>x[1]===x[2] && x[4]==="5.50") && out[8][3]==="Photo inconclusive"?"PASS":"CHECK");
     console.log("E2E-END",await page.locator("body").innerText().then(t=>t.match(/Unmatched \(\d+\)/)?.[0]),"extra clicks",await page.getByRole("button",{name:/use.*photo/i}).count());
   } finally {await b.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

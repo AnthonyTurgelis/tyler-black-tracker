@@ -2,6 +2,7 @@
 // title for text-only copies, or an opaque eBay image key. Never accept URLs.
 "use strict";
 const {gallery,search}=require("../ebay-gallery.js");
+const {parseMoney}=require("../scan-currency.js");
 const itemId=/^\d{9,15}$/, imageKey=/^[\w~-]{8,80}$/;
 const safeTitle=t=>typeof t==="string" && t.length>=15 && t.length<=120 &&
   /\btyler\s+black\b/i.test(t) && /\b20[12]\d\b/.test(t) &&
@@ -51,18 +52,27 @@ module.exports=async function handler(req,res){
       res.setHeader("Cache-Control","public, max-age=86400, s-maxage=604800");
       return res.status(200).send(photo.data);
     }
-    let item=id, keys=[];
+    let item=id, keys=[], quote;
     if(q) {
       const page=await read("https://www.ebay.com/sch/i.html?_nkw="+encodeURIComponent('"'+q+'"')+"&_ipg=60");
       const hit=page && search(page,q);
       if(!hit)return res.status(200).json({keys:[],status:page?"no-unique-item":"unavailable"});
+      // Reused seller titles alone cannot identify the listing. Return
+      // only numeric amounts, never arbitrary text from the search page.
+      const price=parseMoney(hit.price), post=/^free (?:shipping|delivery)$/i.test(hit.shipping)?
+        {amount:0,currency:price?.currency}:parseMoney(hit.shipping);
+      if(!price || !post || price.conflict || post.conflict || price.currency==="UNKNOWN" ||
+         price.currency!==post.currency || price.alternatives?.length || post.alternatives?.length ||
+         /\bto\b|\d\s*[-–]\s*[$\d]/.test(hit.price))
+        return res.status(200).json({keys:[],status:"unconfirmed-listing"});
+      quote={price:price.amount,postage:post.amount,currency:price.currency};
       item=hit.id; keys=hit.keys;
     }
     const page=await read("https://www.ebay.com/itm/"+item,false,item).catch(err=>{if(!keys.length)throw err;return null;});
     const photos=page?gallery(page,item):[];
     keys=[...new Set([...photos,...keys])].filter(k=>imageKey.test(k)).slice(0,6);
     if(keys.length && id)res.setHeader("Cache-Control","public, max-age=900, s-maxage=3600");
-    return res.status(200).json({id:item,keys,status:keys.length?"found":page?"no-gallery":"unavailable"});
+    return res.status(200).json({id:item,keys,quote,status:keys.length?"found":page?"no-gallery":"unavailable"});
   } catch(err) {
     const status=/^(verification|redirect|format|http-\d{3}|size)$/.test(err.message)?err.message:
       err.name==="TimeoutError"?"timeout":"unavailable";

@@ -74,16 +74,32 @@
     const c=document.createElement("canvas");c.width=width;c.height=height;return c;
   }
   function extract(data,url){
-    const words=(data.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines.flatMap(l=>l.words)))
-      .map(w=>({text:w.text.toUpperCase().replace(/^[^A-Z0-9#]+|[^A-Z0-9]+$/g,""),confidence:w.confidence}));
+    const lines=(data.blocks||[]).flatMap(b=>b.paragraphs.flatMap(p=>p.lines));
+    const words=lines.flatMap((line,index)=>line.words.map(w=>({
+      text:w.text.normalize("NFKC").toUpperCase().replace(/[‐‑‒–—]/g,"-").replace(/^[^A-Z0-9#]+|[^A-Z0-9]+$/g,""),
+      confidence:w.confidence,line:index
+    })));
     const out=[];
+    // Keep contradictions before reducing OCR to identifiers. A proof or
+    // reprint may carry the very same printed number as the ordinary card.
+    const forbidden=/\b(?:proofs?|reprints?|replica|custom|digital|facsimile|pre[ -]?production|prototype|printing plates?|(?:super|foil)[ -]?fractors?|(?:1|ONE)\s*(?:\/|OF)\s*(?:1|ONE))\b/i;
+    const phrase=words.map(w=>w.confidence>=65?w.text:"").join(" ").match(forbidden);
+    if(phrase)out.push({url,text:phrase[0],confidence:65,conflict:true});
+    const identifier=/^#?(?:[A-Z0-9]{1,6}-[A-Z0-9]{1,6}|[A-Z]{1,6}\d{1,5}[A-Z]?)$/;
+    const header=/^(?:TYLER|BLACK|MILWAUKEE|BREWERS|TOPPS|BOWMAN|CHROME|UPDATE|SERIES|REFRACTOR|BASEBALL|ROOKIE|DEBUT|CARD|THIRD|BASEMAN|FIRST|SECOND|MLB|RECORD|LEAGUE|BATTING|MAJOR|MINOR|AUTOGRAPH|CERTIFIED)$/;
     for(let i=0;i<words.length;i++){
       const {text,confidence}=words[i], next=words[i+1];
       if(!(confidence>=65) || /^#?\d{1,2}-(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)/.test(text))continue;
       if(text==="TYLER" && next?.confidence>=80 && /^[A-Z]{3,}$/.test(next.text))
         out.push({url,text:"TYLER "+next.text,confidence:Math.min(confidence,next.confidence)});
+      // Preserve a different printed name beside the code. Don't interpret
+      // arbitrary pairs in the biography or statistics as player names.
+      if(confidence>=80 && next?.confidence>=80 && next.line===words[i].line &&
+         /^[A-Z]{3,}$/.test(text) && /^[A-Z]{3,}$/.test(next.text) && !header.test(text) && !header.test(next.text) &&
+         [words[i-1],words[i+2]].some(w=>w && w.confidence>=65 && identifier.test(w.text)))
+        out.push({url,text:text+" "+next.text,confidence:Math.min(confidence,next.confidence),conflict:true});
       // Do not pass batting lines, jersey numbers or other isolated digits.
-      if(/^#?(?:[A-Z0-9]{1,6}-[A-Z0-9]{1,6}|[A-Z]{1,6}\d{1,5}[A-Z]?)$/.test(text) ||
+      if(identifier.test(text) ||
          /^#\d{1,4}$/.test(text) || confidence>=85 && /^\d{1,4}\/\d{1,4}$/.test(text))
         out.push({url,text,confidence});
     }
@@ -105,7 +121,8 @@
       const seen=extract(data,url);
       // Upside-down text can produce spurious codes. Prefer the orientation
       // in which the player's full name and a printed identifier are legible.
-      if(seen.some(o=>o.text==="TYLER BLACK") && seen.some(o=>needRun?o.text.includes("/"): /\d/.test(o.text)))return seen;
+      if(seen.some(o=>o.text==="TYLER BLACK") && seen.some(o=>needRun?o.text.includes("/"): /\d/.test(o.text)))
+        return [...found.filter(o=>o.conflict),...seen];
       found.push(...seen);
     }
     return found;
@@ -180,7 +197,12 @@
       if(itemOK(id) && paste.length<2 || query){
         try{
           const r=await lookup(id?"id="+id:"q="+encodeURIComponent(title),signal);
-          if(itemOK(r.id) && (!id || String(r.id)===id) && Array.isArray(r.keys))remote=r;
+          const q=r.quote;
+          const sameListing=id ? String(r.id)===id :
+            q && p.kind==="asking" && p.price && p.shippingNum!=null && !p.currencyEvidence?.needsReview &&
+            q.currency!=="UNKNOWN" && q.currency===p.currency && (!q.postage || p.shippingCurrency===q.currency) &&
+            q.price===Number(p.price) && q.postage===Number(p.shippingNum);
+          if(itemOK(r.id) && sameListing && Array.isArray(r.keys))remote=r;
         }catch(e){/* Copied photos still work when eBay withholds the gallery. */}
       }
       return {item:id||remote?.id||"",list:unique([...paste,...(remote?.keys||[]).filter(keyOK)]).slice(0,4)};
@@ -210,7 +232,14 @@
           if(!front || k!==list[0])observed.push(...await observe(k,img,needRun));
         }finally{img.close?.();}
       }
-      const result=evidence.resolve(p,cards,observed,matchTitle,front);
+      // An isolated OCR code cannot identify the subject. Require the name
+      // on the same view or a separately recognized front. Still pass all
+      // observations to the resolver so a conflicting back vetoes the front.
+      const named=new Set(observed.filter(o=>o.url && o.confidence>=65 && /\bTYLER\s+BLACK\b/i.test(o.text)).map(o=>o.url));
+      const verified=front ? observed : observed.filter(o=>named.has(o.url));
+      const result=!observed.some(o=>o.conflict) && evidence.resolve(p,cards,verified,matchTitle,front);
+      if(result && verified.length!==observed.length && evidence.resolve(p,cards,observed,matchTitle,front)?.card.id!==result.card.id)
+        return {status:"Photo inconclusive"};
       if(result){
         const from=observed.find(o=>o.text.replace(/\W/g,"").includes(result.number.replace(/\W/g,""))) ||
           observed.find(o=>o.text.includes("/"));

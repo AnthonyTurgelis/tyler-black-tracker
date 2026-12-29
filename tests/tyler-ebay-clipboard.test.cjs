@@ -286,13 +286,13 @@ test("rich HTML extracts src, data-src and srcset only from the matching result"
   const photo=k=>"https://i.ebayimg.com/images/g/"+k+"/s-l220.webp?tracking=x";
   for (const kind of ["s-card","s-item"]) {
     const box={getAttribute:()=>kind};
-    function element(tag,attrs={},textContent="") {
-      return {textContent,parentElement:box,getAttribute:k=>attrs[k]||null,
-        matches:s=>s.split(",").includes(tag),
+    function element(tag,attrs={},textContent="",parentElement=box) {
+      return {textContent,parentElement,getAttribute:k=>attrs[k]||null,
+        matches:s=>s.split(",").some(part=>part===tag || part==="."+attrs.class),
         closest(s){
-          if(s==="a[href]")return tag==="a"?this:null;
-          if(s===".s-card,.s-item"||s.includes("s-item__image"))return box;
-          return null;
+          if(s==="a[href]" && tag==="a")return this;
+          if(parentElement===box && (s===".s-card,.s-item"||s.includes("s-item__image")))return box;
+          return parentElement?.closest?.(s)||null;
         }};
     }
     const nodes=[element("span",{},title),
@@ -307,6 +307,27 @@ test("rich HTML extracts src, data-src and srcset only from the matching result"
     assert.deepEqual(read().split("\n").filter(v=>v.startsWith("https")),["https://www.ebay.com/itm/123456789012",...images]);
     nodes.push(element("a",{href:"https://www.ebay.com/itm/123456789013"},title));
     assert.equal(read(),input);
+    // The browser may copy separate image and title anchors without the
+    // surrounding result card. Only a common item number can reconnect them.
+    const href="https://www.ebay.ca/itm/123456789012";
+    const thumbnail=photo("backPhoto123").replace("/images/","/thumbs/images/");
+    for (const wrapper of [box,null]) {
+      const imageLink=element("a",{href},"",wrapper), titleLink=element("a",{href},title,wrapper);
+      const image=element("img",{src:thumbnail},"",imageLink);
+      const heading=element("span",{class:kind+"__title"},title,titleLink);
+      nodes.splice(0,nodes.length,imageLink,image,titleLink,heading);
+      const rows=scanner.replay(read());
+      assert.equal(rows.length,1);
+      assert.equal(rows[0].parsed.itemId,"123456789012");
+      assert.match(rows[0].parsed.currencyText,/https:\/\/i\.ebayimg\.com\/images\/g\/backPhoto123\/s-l1200\.jpg/);
+      assert.equal(rows[0].parsed.totalPrice,"7.50");
+      nodes[1]=element("img",{src:thumbnail,alt:title},"",imageLink);
+      titleLink.textContent=heading.textContent="2024 Topps Mike Trout #US150";
+      assert.equal(read(),input);
+    }
+    const detached=element("a",{href:href+"3"},"",null);
+    nodes.splice(0,nodes.length,detached,element("img",{src:thumbnail},"",detached),element("a",{href},title,null));
+    assert.doesNotMatch(read(),/ebayimg/);
   }
 });
 
@@ -317,7 +338,8 @@ const listing=id=>scanner.replay(scanner.ebayTextWithLinks(newTitle+"\n"+detail,
 const setup={
   cards:scanner.cards,matchTitle:scanner.matchTitle,load:async k=>({key:k}),
   createWorker:async()=>({terminate(){}}),
-  read:async(img,w,url)=>img.key==="backPhoto123"?[{url,text:"US144",confidence:84}]:[]
+  read:async(img,w,url)=>img.key==="backPhoto123"?
+    [{url,text:"TYLER BLACK",confidence:96},{url,text:"US144",confidence:84}]:[]
 };
 test("automatic photo pass resolves a new offer through the normal checklist and preserves price, seller and shipping",async()=>{
   const original=listing("123450000001");
@@ -332,6 +354,17 @@ test("automatic photo pass resolves a new offer through the normal checklist and
   assert.equal(results[0].parsed.photoByOffer,true);
   assert.equal(results[0].parsed.matchReview,undefined);
   assert.equal(exact(original),null);
+});
+test("an isolated printed number or a name from another view is insufficient",async()=>{
+  const row=listing("123450000007");
+  for (const withName of [false,true]){
+    const read=async(img,w,url)=>img.key==="backPhoto123" ?
+      [{url,text:"US144",confidence:99}] : withName ? [{url,text:"TYLER BLACK",confidence:99}] : [];
+    let result;
+    await photos.scan({...setup,rows:[row],read,onResult:(i,r)=>result=r});
+    assert.equal(exact(result),null);
+    assert.equal(result.photoStatus,"Photo inconclusive");
+  }
 });
 test("front comparison can resolve a pose but cannot contradict the printed number",async()=>{
   const row=listing("123450000002");
@@ -380,4 +413,17 @@ test("the mounted scanner ignores photo results after a pick or replacement scan
   const picked={...batch[0],match:{override:true,score:100}};
   current=[picked];finish(0,{bad:true});assert.equal(current[0],picked);
   cleanup();current=batch;finish(0,{bad:true});assert.equal(current,batch);
+});
+
+test("a search by title alone needs an independent price, currency and postage match",async()=>{
+  const row=scanner.replay(newTitle+"\n"+detail)[0];
+  const exactQuote={price:6.25,postage:1.25,currency:"CAD"};
+  for (const quote of [undefined,{...exactQuote,price:99},{...exactQuote,postage:1.29},{...exactQuote,currency:"USD"},exactQuote]) {
+    let result;
+    await photos.scan({...setup,rows:[row],lookup:async path=>{
+      assert.ok(path.startsWith("q="));
+      return {id:"123450000007",keys:["backPhoto123"],quote};
+    },onResult:(i,r)=>result=r});
+    assert.equal(exact(result),quote===exactQuote?1358:null);
+  }
 });
