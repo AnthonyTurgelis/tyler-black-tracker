@@ -14,6 +14,13 @@ const server=http.createServer(async(req,res)=>{
 });
 (async()=>{
   await new Promise(ok=>server.listen(0,"127.0.0.1",ok));
+  const bins="node_modules/@sparticuz/chromium/bin/";
+  const library=fs.readdirSync(bins).find(x=>x.startsWith("al2023"));
+  if(library){
+    const data=require("zlib").brotliDecompressSync(fs.readFileSync(bins+library));
+    require("child_process").execFileSync("tar",["-xf","-","-C","/tmp"],{input:data});
+    process.env.LD_LIBRARY_PATH="/tmp/al2023/lib:/tmp/al2023/lib64:/tmp/lib:/tmp/lib64:"+(process.env.LD_LIBRARY_PATH||"");
+  }
   const b=await pw.chromium.launch({args:chromium.args,executablePath:await chromium.executablePath(),headless:true});
   try{
     const page=await b.newPage();
