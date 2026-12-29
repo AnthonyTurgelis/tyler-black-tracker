@@ -19,10 +19,37 @@
     return {pixels,width};
   }
 
+  // Local 2024 Update pose descriptors, without seller photos or remote URLs.
+  // Each 26-symbol record is a 7 x 9 grid index and 25 signed, normalized
+  // contrast features quantized to six bits. Restore zero mean and unit norm.
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  const features = {
+    US144: "AppppqjcWYZdZgfZddpjbgcckiBkjkjjXXbeqeaadwifYigajahsCiiijiajllhZjpleZfdZaTlwhWDjjjjjlkijknjdhnebfXWtcZSVEjjjjjilmljclkmicXWbdVSXmoFiiiiijljkhgqfifRZaWWZqnobGjjjjoolhijqfYdgXSWagomXchHdaidZcbihbdbZeiYcggmivrqrIeZXblfeXghWfZdqbdkjrknletJZegedZgifaUisbagosjchkrnZKiheghkefXYsbcWXshfdirkcdqLdhghgbXYgiZVZmofegitbgulnMchccdVfgcWanlmdamtfcuigdnNiabdhhaXdippbeixhZciZrkciOZaYYdZefinbpojiXpmcgXomjlPTYVboafncpjgfgpiXeopkgfiiQXipbcjjoicgknjZinogZemhUTRrcdYZrhfflpibappgdhmhXZacSaWYjoeglgsZdsnicjmndZabcdTalnkbhjqdisjbekmmUclZaZXdUtmZdiqkfchVriciUilehaYchiVZppiiZpndjZoknichjkgYYXXYWmdgnpiZglnlidiijfchlTTSgjXionjcgmocUdmgVTdllhdWkjiiYpkdapqaZimhYYXXnjfcZlmligZbfqqfcjmmgZXXYaebalekicrpaplafjklagjXYaXgdjaXpeqjerbWlgdhbihfhXVihhVbvihhkuihciqprljlmmlgeeehjfWYcaXVXfdnkhlliihlnbcckmUXZlkTWioeecmkaTcnmjiWlkkjUkilimjXYfflaVSTollhbnomgelolgfccgdhgYVWXbhfbqdiecpqiegnpfdhmohVXZWfdlXWocmlingknnlgjmieiWVjeeTbofemloeeqpmdenggcejmiefjjgacfdaabnbaZiucbevrkZbdkmVYbmkVYmnfWinmlfnjjllTkjkiXkjlhojTRclkkegdfjjlmkmjeXomhbePTcbfkgieolmnfgnhaWrteYfkqbafllgdmaYjcjieoYoqsociooidgjbagTbdijbbbgptspbcrniackbeZchfjXceclZcqaZYamaZYlobZgqmcZooldgmljrSWnmiVlklljmihinjihcihcVVsnmfcgjlkhjhgjmmhfahmZRTUmtacfeiihjgnknmhdXknkaNYnlcueeighkhtlfneghgphWZYqlWXYvihmhjvhknukhhgjZbaaZXaZbcwogjdipoydihhmchYZZbhXcZdgxbYiqmcapmlaglkfYmkdXhojXWyppmllpmmjdmkdZakbYZZhYZZZznlnqrnhekqcabbpZabbhaaaac0kmnkgZjnlfWbnmhXXimiVWZlk1phegfqlZcbqnaacoobZcZoiab2pnnlnbfdeeWdcmgTbeispXdch3ghkfoXaafnceYjmYqbmpXcalp4blonccsobYlskYYjieacidgda5ysddeucccdnbccddgfcckfjdb6degh7cdffndedfiedcfgmcceg7berrmbbkrnabcnoZbbflZacdg8spfegnqhdfXolffTbihfWXcii9Yddjgabdglkbegdifkwzajebc-efZhkYldjleaZhlstqfjWZYcj",
+    US150: "AXfmxdabgifXUnnicegigbnmheBishmichirZshmjVeffeXhdcbWCpmicbskdectcbaclfYekibbYrDfcbbbdedbpZacimbhilgcbvquEabZZYcbkaZecoegcfmjhtlptlFZaaabfabdbogjjgtkcehsvjbgGaZbbkgbbcfspiqmZrdlgkjeXYHWSjoleiplgcsrhgZadhhcfackImgmiZjfddXidedaeceerYairyJpcYYZfbacmfdabldjnhghsuobKWXXeebdjjeZbnlnncghnthZhrLVXhYcdbffakgiphcdnpoVioooMiZcdZheXVcjmedYokohaomnsdNgidihbddcaiiaaauhhgbuyddeOYimgdZbadkgocgifqhZwWbifoPeabbaaZedqZdcnsbckomecispQYZXadXhjZZbkojWgkkkriolloRZXdeehUZZkmfTfimmqlnjpkhhSaYfngUXllnQdklhohqhghegfjTjfdeOlildUkifsaneiohfegmaUihYZZpfddanudceoshcammfeYVgqffocieXlWajhmXiatlVgdhnWYdemqUUiqldedmmZkhhdWgjnjXbhmjXgmijuakigbaeaXUkgfmrYlgZfiknrjkficcgdRaZchqscZZceokhqhoikfahfjXValireSiZalgevdkfjomhcghQdfefaWafplbmscbblrhbYldZbXjhfbcjtmgbcWbfmhWgYjmVffiiZlkheZnhnvdcldjjWhokgdjiokibdggljmMWeZjhcWjhfifkhhmsdfdjpcNdiofgaXcghdjXehrtkecnpXgdloXggediklgadlkukalfjWodbnYjfShmjlkcijlnlghnnjjdbUXldVUXingdeannmigppkidaVbgrWXciZjcgjihfqmppenknpYagZaXaZaakijjpmqlnhjmmjYeeXZSdWbccjljjhlqgefkodTginVSehjZYmjlmdnrkfalnTfcjkTeahfdmodmkZnrlgkijYofbmZhhTiincYojhZTollslisieYcohabdohafenbWZYpsmlloaYhqtebfiZeafjeYXageqktsprggmgiegfggefWaaebZXZrrlkfjidkZlbjektXYZieYYberseYlmqdYknmdfqmqaabXdabkcitgmmbjjkjnmmjmifWVcaQabgkluoemibmpohcnhjdZhYVbbkokaVvwkhglulcleneacaXffcgjbXccwibnmdiaejfXYannafhskUadnpxgidfbfgZZbgXYYappknirtnfcyedakqZbaihYaedshhdjuddclszZgmlnbZdRebanklafqngXjmnf0jkleaTRccZfjlqnnkeimimcce1odedchebaXsunZWjnkabghjck2figbddaZegmcVcehekpdodxsb3aafpmZgerkWbeioofYijomXbd4iYcabjrhognjgVYhiZcdijZvk5beceqgjelrcYbinbbchjZzbhd6bbqpnckrngVilofVhfibccbab7krmmpnlflmjmcbfegWafZXWab8rspYYkokYbfeleqYfgchYddef9mZYbbcclseofvoWekecbckfih-dbcnttoacfqkYdgeiYYYmicfe",
+    USC124: "AjpjkSokeeVnaccagieggacijvBjhbWWghXcahdeYbfjjmlintujCcWXYbaacnjcadoonlhlgsqeifDTUbYlchjakdmklkchflpZeeorEYafWYeakaRhkikfdkokkgnomoFcebgbkcWWZllfabolmkVpmpmgGjkgkgZbcdaifdbcukZaavrkfcHhZbabddgcgXbdlrgfllqeXkpuIZXYUYZaficbknoggimjminnomJYXXhgjhYeZnmbYWjlkfklnnqnKYgehfUdZinUVajnidkknpokjmLWbefXNjoglWjpilfknfhfjiiiMigcZQlhkcNlijmbjhknfiijljNjgZXZneZbYnofacpqifdppjbcOWcbgndVokpbXfntZfehmefdimPVgnnijhjimenpnmVhidaWeiUaQmkgUYhmlmmllnplifYXgdgVYcRaSejmmmkknpnkjlYZehkZXaZgScjnhlikmghgjikhVhjfiIXfijTmfkqViejpfhkfmkhehVPhiiZbUnqdYYoqfdbnokZamdhYbnigYaVaahmsYcVelWehnnVihomfcienWflnmmOggUVeijbghlhjodeienXkkliigZQTedkadZiioolhhnocYogjjkObdbihbWchnpkfannbjkZjkmmiTcminNihlmgddihZlkZbakkhkijjkeajjlffkhhomibYNRbonkYanfgadoihabnsmmbbTabicVhknnffhmnljkgmlijUXfgaUWdjkkhlhjjimfhjgncQbimUQcjlecheeWfenolddnnScemoieenlTfjcXaflokibmiTdhnmXekmlRkigakllmoiijkamjcYZmlhRbmjaVhmmookolmlkjfYXclfVZZkbaXdiqpkhcpmlnhXXcclXYamjcXhhbjrmpenromYWjdeVYcbggaggdfkkfeiiocUbjnZRdlngbZoocehnnlbcnmTZdmmcbenkVUmiimijlkhmmiQZjmlShhllWjjhkmkemjfbYnZomfYcmmhViokeZqnkdVjkecXoslYbduhYbhqkefeqffgZjhZabpZYdmuYdktkidggelaahkZZchoqphkaafhkkfofdmqVbYjlXdUpkreVdnqigcrpcijmpYfhWVaejhgsdinlefokmphjljgZPRbgiZehktlmfnjknojjkifZWZdbSThjlmcunrliZrnneYhgcgZbbdaaqpebZvurbmevfddajkZaZkecfhkaZhewhceeeeabefaZdkrajasrafensxggcnkYaXflXeWlipfboodebltybhggjXehVTZckmmZfnpnZjlnmzeffdfcLRdgljllnnmkghkkifg0hgeWPbhfcYnnqpgkjknbhjiib1fdagbhjfZXtqgfZprcdZmmeYk2hjbbdjZZggkcbhhhckdeda0vf3YcbkpZgZqpbefhpiaZeqrhacf4YdVijneaopacakreganmafbgp5VZlmpVilolXhklnUhgjjXffdf6nmqmlnnjgjkljeeeggWYZZdUV7roqqdjjmoWgifgecZaigcUafa8qoaaUmoZYZijfTmhlikmhieee9bZZbceXjgZcZspdjorrahfjlh-adcdrncYcnrjcbfqoXXhllcee",
+    USC174: "AnbrbblctgaidkmbfdaocdbZraBhaZbelbYdrkaajpfcbpqbhZppCWXgkeUfnmgVkllhbnmliblmiWDnfiddqngcbonfYXpmiefpeVXbEihecWhdcgbfYYjrkihosWZgopFcXUefaechZWoqdainpmdinmkkGbilqXmddhWrbfZYpmcaYnmiflHjfipdgdaxdecauabfdpZagbkhIhZZkoddaopZfXonZeZnlYfcnmJVnmlhcnnmeZlmcTbkjZVekljeKpnkfZrpedipbYYdlaaZbolgfZLlgbntggnqrZegllZdbYZifZbZMcprhdmopnjgkjjjZYYZZaZXdhNuegaarsgdellljkabbeZailaYOigfzbbjeodejfspbdafgZcZbiPagYomYdbnmZjdnnXcdnnYZfnmQXmlVPbkkcWdmljgelljjfkkjkRmVWXdkdXXWnligbmlmkjlmlkiSagefhabYXXmjedaqonlbqojoZTfghhiZZZaZfeZhkmkYhrjlXnwUhhijgabceabkjaZbmpaaauwjkVfigrrcfbdfabcckdbfckeclc1WZjennXZdnmYZfnmZXgnmbZmojXSllgcRkjefVkhghdlgkjsfbqeYoifcUkijeZjljeUkqjeVnpicZZmkhdYnlijYnmgkVmlfcVmlgWWaieYeghkXgrhhXlsecZoqdZZnfbZfeYYZlobbZqqhfcqqkcejhmacbcccfdcecgdchcrcbfmubbiutdVWdkkXVflkaZmlcYkmlkhmmlkeakihikkjmjpdTaXnmdSXmljgfflnliZptlhbZZefZZReeanijljgnmhiVnlfaXmkfWXlkjaXnokdbhjgZovedbrpeabndkbefZlcjbYiastjedqpmcfhfnagaZiZhYYhbjaYcbnYYaknYYinlYinlkconllkRXmkURllkijkjkjlgfgjlhheclneQRUlkicdlljjgfikjlhbekmmRQbcYhcefckhhihkkmmihmnolnjgfVWikgbXmmibcookZcppmaaoiadpeodgdYoeqdaqcobbsbhaapnjgucjaZobscbmfqbbeggaaZhqQTkkiRjmjiZnliijlihhkihgZrnkjllmjihjljiheihieUhfUSRslmmlkijlmnjifjmjeVXjWYVVatjiiihjkkkicikkjRXjlkRSdlkujkgZbmliWZmmkZXmmldVjmliWvnfpecobjcbrcfaasgdaasmcaaw0gfolrddekgbbaicbbaibbcgoxeomjkmljjilkjfXljeUYkiWTYyqppojoomgbohabaeaddZZZedZzsqinvnhabpaeaadedacegcafg0ckmnmYalnnYYenmYaalnZcccn1mmkaWlmlfWhmljWYmljXVfmkb2ocdaaphcaaplbacqnabfqpceh3eaaZhbabZjacemvainfmeprem4qpofcqoeZdqmbZcngaZafcecZ54lfideellcccmiccbfdcmibbd6bjYaenhYimpdZqsfZcomYZejf7abfttaedntbgfdsdefchdcddb8gonlZZnomaZeonibWiliZWYgi9ojWWapmVYdqoeaenligdbikhg-WZbeiWdgYjdgiZYmiktnpmhmk"
+  };
+  function reference(cardNumber) {
+    const code = String(cardNumber || "").trim().toUpperCase();
+    const data = features[code];
+    if (typeof data !== "string") return null;
+    const patches = [];
+    for (let i=0;i<data.length;i+=26) {
+      const index=alphabet.indexOf(data[i]), a=new Float32Array(25);
+      let sum=0;
+      for (let j=0;j<25;j++) { a[j]=alphabet.indexOf(data[i+1+j])-32; sum+=a[j]; }
+      for (let j=0;j<25;j++) a[j]-=sum/25;
+      const norm=Math.hypot(...a);
+      for (let j=0;j<25;j++) a[j]/=norm;
+      patches.push({x:(index%7)*7-21,y:Math.floor(index/7)*7-28,a});
+    }
+    return {cardNumber:code,patches};
+  }
+
   // Local normalized cross-correlation. Each central patch has its own
   // brightness and contrast so a change in lighting doesn't dominate.
-  function score(image, ref) {
-    const patches = [], rw = ref.width, w = image.width, pixels = image.pixels;
+  function extract(ref) {
+    const patches = [], rw = ref.width;
     for (let y=-28; y<=28; y+=7) for (let x=-21; x<=21; x+=7) {
       const a = new Float32Array(25);
       let sum=0, energy=0, i=0;
@@ -35,6 +62,11 @@
       for (let j=0; j<a.length; j++) a[j]=(a[j]-sum/25)/norm;
       patches.push({x,y,a});
     }
+    return patches;
+  }
+  function score(image, ref) {
+    const patches = ref.patches || extract(ref);
+    const w = image.width, pixels = image.pixels;
     if (patches.length<25) return null;
     // One alignment must explain the entire picture. Never search separately
     // for individual patches, which would also match unrelated cards.
@@ -72,7 +104,8 @@
   }
   function compare(image,ref1,ref2,makeCanvas) {
     try {
-      const [input,a,b]=[image,ref1,ref2].map(img=>grayscale(img,makeCanvas));
+      const input=grayscale(image,makeCanvas);
+      const [a,b]=[ref1,ref2].map(ref=>ref && ref.patches ? ref : grayscale(ref,makeCanvas));
       if (!input || !a || !b) return null;
       const first=score(input,a),second=score(input,b);
       // Abstain on low texture, a weak match, or two comparable matches.
@@ -80,6 +113,6 @@
       return first>second ? 0 : 1;
     } catch (_) { return null; }
   }
-  if (typeof module !== "undefined" && module.exports) module.exports = {compare};
-  else root.TBFront = {compare};
+  if (typeof module !== "undefined" && module.exports) module.exports = {compare,reference};
+  else root.TBFront = {compare,reference};
 })(typeof window !== "undefined" ? window : globalThis);

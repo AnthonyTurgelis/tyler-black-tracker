@@ -3,6 +3,7 @@
 (function(root){
   "use strict";
   const evidence=root ? root.TBPhotoEvidence : require("./photo-evidence.js");
+  const frontMatcher=root ? root.TBFront : require("./photo-front.js");
   const keyOK=k=>typeof k==="string" && /^[\w~-]{8,80}$/.test(k);
   const imageURL=k=>"https://i.ebayimg.com/images/g/"+k+"/s-l1200.jpg";
   const itemOK=s=>/^\d{9,15}$/.test(s||"");
@@ -88,30 +89,30 @@
     }
     return out;
   }
-  async function readPhoto(img,w,url,makeCanvas=canvas,signal){
+  async function readPhoto(img,w,url,makeCanvas=canvas,signal,needRun=false){
     const found=[];
     // The card back can be landscape inside a portrait listing photo.
     const rotations=img.width<img.height?[0,-1,1]:[0];
     for(const rot of rotations){
       if(signal?.aborted)break;
       const width=1400,height=Math.round(width*(rot?img.width/img.height:img.height/img.width));
-      const c=makeCanvas(width,Math.min(780,Math.round(height*.43))),ctx=c.getContext("2d");
+      // Some products put the serial at the bottom or across the centre.
+      // Inspect the whole face if a run could disambiguate the checklist.
+      const c=makeCanvas(width,needRun ? Math.min(2480,height) : Math.min(780,Math.round(height*.43))),ctx=c.getContext("2d");
       ctx.translate(width/2,height/2);ctx.rotate(rot*Math.PI/2);
       const ww=rot?height:width,hh=rot?width:height;ctx.drawImage(img,-ww/2,-hh/2,ww,hh);
       const {data}=await timeout(w.recognize(c.toBuffer?c.toBuffer("image/png"):c,{},{blocks:true,text:true}),12000,signal);
       const seen=extract(data,url);
       // Upside-down text can produce spurious codes. Prefer the orientation
       // in which the player's full name and a printed identifier are legible.
-      if(seen.some(o=>o.text==="TYLER BLACK") && seen.some(o=>/\d/.test(o.text)))return seen;
+      if(seen.some(o=>o.text==="TYLER BLACK") && seen.some(o=>needRun?o.text.includes("/"): /\d/.test(o.text)))return seen;
       found.push(...seen);
     }
     return found;
   }
 
-  // These are examples of the recurring artwork, across finishes. Only use
-  // them when the title has already isolated two numbers of the same parallel.
-  const designs={USC174:"Hr4AAeSwju5rKUgT",USC124:"pJcAAOSwIbVnNVQ9",
-                 US150:"3t4AAeSwNsBrMB92",US144:"njUAAeSwv7VpjRdD"};
+  // Compare recurring artwork only when a title isolates two checklist
+  // numbers within the same product, year, finish and print run.
   function referencePair(p,cards,photos){
     if(p.cardNo || p.cardNoClean || p.matchOptions?.length!==2)return null;
     const pair=cards.filter(c=>p.matchOptions.includes(c.id));
@@ -120,16 +121,18 @@
     if(!a.cardNumber || !b.cardNumber || a.cardNumber===b.cardNumber ||
        a.product!==b.product || a.cardSet!==b.cardSet || a.copies!==b.copies)return null;
     const refs=pair.map(c=>{
-      const ref=/^2024 Topps (Chrome )?Update$/.test(c.product) && designs[c.cardNumber];
-      const key=ref || (photos?.(c.id)||[]).filter(x=>x.side==="front").flatMap(x=>keys(x.url))[0];
+      const ref=/^2024 Topps (Chrome )?Update$/.test(c.product) && frontMatcher?.reference(c.cardNumber);
+      if(ref)return {ref,number:c.cardNumber};
+      const key=(photos?.(c.id)||[]).filter(x=>x.side==="front").flatMap(x=>keys(x.url))[0];
       return {key,number:c.cardNumber};
     });
+    if(refs.every(r=>r.ref))return refs;
     return refs.every(r=>keyOK(r.key)) && refs[0].key!==refs[1].key ? refs : null;
   }
   function apply(row,result){
     if(!result?.card)return {...row,photoStatus:result?.status||"Photo unavailable"};
     const parsed={...row.parsed,photoByOffer:true,cardNo:result.number,
-      cardNoClean:result.number.replace(/[^A-Z0-9]/gi,""),serial:result.serial||row.parsed.serial,
+      cardNoClean:String(result.number).replace(/\.\d+$/,""),serial:result.serial||row.parsed.serial,
       printRun:result.run||row.parsed.printRun};
     delete parsed.matchReview;delete parsed.matchOptions;
     return {raw:row.raw,parsed,match:{card:result.card,score:100,
@@ -138,7 +141,7 @@
 
   async function scan({rows,cards,blocked,matchTitle,photos,signal,onResult,lookup=request,
                        load=image,createWorker=worker,read=readPhoto,makeCanvas=canvas,
-                       compare=root?.TBFront?.compare}){
+                       compare=frontMatcher?.compare}){
     const queue=pending(rows,blocked);
     const refs=new Map(), readings=new Map(), titles=new Map();
     for(const row of rows){
@@ -152,8 +155,9 @@
     let engine,disabled=false;
     const stop=()=>{const w=engine;engine=null;w?.terminate();};
     signal?.addEventListener("abort",stop,{once:true});
-    async function observe(key,img){
-      if(readings.has(key))return readings.get(key);
+    async function observe(key,img,needRun){
+      const cacheKey=key+(needRun?":run":"");
+      if(readings.has(cacheKey))return readings.get(cacheKey);
       if(signal?.aborted || disabled)return [];
       try{
         if(!engine){
@@ -161,8 +165,8 @@
           try{engine=await timeout(opening,35000,signal);}
           catch(e){Promise.resolve(opening).then(w=>w.terminate()).catch(()=>{});throw e;}
         }
-        const obs=await read(img,engine,imageURL(key),makeCanvas,signal);
-        readings.set(key,obs);
+        const obs=await read(img,engine,imageURL(key),makeCanvas,signal,needRun);
+        readings.set(cacheKey,obs);
         return obs;
       }catch(e){stop();disabled=true;return [];}
     }
@@ -185,6 +189,8 @@
       const observed=[];
       let loaded=0,front,frontUrl;
       const refs=compare && referencePair(p,cards,photos);
+      const needRun=!p.printRun && (p.cardNo || p.matchOptions?.length>1) &&
+        new Set(cards.filter(c=>p.matchOptions?.includes(c.id)).map(c=>c.copies)).size>1;
       // Read gallery backs first. Check all supplied views for conflicting evidence.
       for(const k of [...list.slice(1),...list.slice(0,1)]){
         if(signal?.aborted)break;
@@ -193,7 +199,7 @@
         try{
           loaded++;
           if(k===list[0] && refs){
-            const [a,b]=await Promise.all(refs.map(ref=>reference(ref.key)));
+            const [a,b]=await Promise.all(refs.map(r=>r.ref || reference(r.key)));
             if(a && b){
               const index=compare(img,a,b,makeCanvas);
               if(index===0 || index===1){front=refs[index].number;frontUrl=imageURL(k);}
@@ -201,7 +207,7 @@
           }
           // The pose only supplies a missing number. If another view is
           // available its independent printed evidence must also agree.
-          if(!front || k!==list[0])observed.push(...await observe(k,img));
+          if(!front || k!==list[0])observed.push(...await observe(k,img,needRun));
         }finally{img.close?.();}
       }
       const result=evidence.resolve(p,cards,observed,matchTitle,front);
