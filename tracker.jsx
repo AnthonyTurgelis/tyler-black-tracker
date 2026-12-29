@@ -4651,6 +4651,8 @@ function COMCScannerPanel(props) {
   var comcOverrides = _cov[0], setComcOverrides = _cov[1];
   var _ebl = useState(function(){ var b = loadEbayBlocked(); EBAY_BLOCKED = b; return b; });
   var ebayBlocked = _ebl[0], setEbayBlocked = _ebl[1];
+  var deferredPrices=useRef(new WeakSet()), latestScan=useRef(parsed);
+  latestScan.current=parsed;
   var [photoBatch, setPhotoBatch] = useState(0);
   var [photoRemaining, setPhotoRemaining] = useState(0);
   useEffect(function(){
@@ -4671,6 +4673,13 @@ function COMCScannerPanel(props) {
           if(current[index]!==batch[index] || control.signal.aborted)return current;
           var next=current.slice();next[index]=row;return next;
         });
+        // Only the original exact title result may create a price. A recheck,
+        // a replacement scan or an intervening manual pick never does.
+        if(row.match && row.match===batch[index].match && deferredPrices.current.delete(batch[index]) && latestScan.current[index]===batch[index] &&
+            row.match.score>=90 && !row.match.variantMismatch && row.parsed.price){
+          try{recordPrice(row.match.card.id,row.parsed.price,"eBay",row.parsed.rawSet,null,row.parsed);}
+          catch(e){setImportMessage("The scan completed but a price could not be saved.");}
+        }
         setPhotoRemaining(--left);
       }
     }).catch(function(){if(!control.signal.aborted)setPhotoRemaining(0);});
@@ -5312,11 +5321,15 @@ function COMCScannerPanel(props) {
     if (multiSubject) return window.CollectionScanner.parseTitle(title, {cards:cards,roster:scanRoster,source:"eBay"});
     // Normalise punctuation for parsing only. Keep the original listing title.
     var originalTitle = title;
-    title=title.replace(/[‐‑‒–—]/g,"-").replace(/#\s+(?=[a-z0-9])/ig,"#")
+    title=title.replace(/_/g," ").replace(/[‐‑‒–—]/g,"-").replace(/#\s+(?=[a-z0-9])/ig,"#")
       .replace(/\b(USCS?|US)[ _-]+(\d{2,3}[a-z]?)\b/ig,"$1$2")
       .replace(/\b(BDC?|BTP|PDC?|89US|T89CU)[ _]+(\d{2,3})\b/ig,"$1-$2")
       .replace(/(\/\s*|\bof\s+)(\d),(\d{3})\b/ig,"$1$2$3")
       .replace(/\btyler\s+black\s*\/\s*(?=20[12]\d\s+(?:topps|bowman|panini|leaf|donruss)\b)/i,"Tyler Black ")
+      .replace(/(\d)(?=Tyler\s+Black\b)/ig,"$1 ")
+      .replace(/\/(?:1B|2B|3B)\b/ig," ")
+      .replace(/\b1989\s*\/\s*35th\b/ig,"1989 35th")
+      .replace(/\b((?:sgc|bgs|psa|cgc)\s*\d+(?:\.\d+)?)\s*\/\s*10\b/ig,"$1")
       .replace(/\b(?:0?4\/30\/(?:20)?24|2024-04-30)\b/g," ")
       .replace(/\b(\d{1,4})\s+of\s+(\d{1,4})\b/ig,"$1/$2");
     var tl = title.toLowerCase();
@@ -5418,7 +5431,7 @@ function COMCScannerPanel(props) {
   }
 
   function acceptsEbayTitle(title) {
-    if (!acceptsSubject(title)) return false;
+    if (!acceptsSubject(!multiSubject ? title.replace(/_/g," ").replace(/(\d)(?=Tyler\s+Black\b)/ig,"$1 ") : title)) return false;
     if (multiSubject) return true;
     var lower = title.toLowerCase();
     return !EBAY_NOT_TB.some(function(name){return lower.includes(name);}) &&
@@ -5568,7 +5581,7 @@ function COMCScannerPanel(props) {
           if(/(?:^|[\s_-])(?:seller|avatar|logo|icon|store|profile|related|similar|recommended|recommendations)(?:$|[\s_-])/i.test(node.getAttribute("class")||""))return;
           if(node===box)break;
         }
-        if(!groups.has(box))groups.set(box,{ids:new Set(),names:new Set(),keys:new Set(),headings:new Set()});
+        if(!groups.has(box))groups.set(box,{wrapped:!!el.closest(".s-card,.s-item"),ids:new Set(),names:new Set(),keys:new Set(),headings:new Set()});
         var g=groups.get(box);
         if(id)g.ids.add(id);
         function name(value){var t=ebayCaption(value);if(captions.has(t))g.names.add(t);}
@@ -5604,7 +5617,7 @@ function COMCScannerPanel(props) {
         g.names.forEach(function(title){
           // An image alt or accessibility label cannot overrule the heading.
           var conflict=g.headings.size && (g.headings.size!==1 || !g.headings.has(title));
-          links.push({title:title,id:Array.from(g.ids)[0],keys:Array.from(g.keys),ambiguous:conflict || g.ids.size>1 || g.names.size>1});
+          links.push({title:title,wrapped:g.wrapped,id:Array.from(g.ids)[0],keys:Array.from(g.keys),ambiguous:conflict || g.ids.size>1 || g.names.size>1});
         });
       });
       return ebayTextWithLinks(text,links);
@@ -5630,6 +5643,32 @@ function COMCScannerPanel(props) {
     var lines=text.replace(/\r\n?/g,"\n").split("\n");
     // Collapse adjacent image/link captions. A repeated title from separate
     // sellers cannot establish which image or item ID belongs to either offer.
+    // HTML and plain text originate from the same selection. Only trust
+    // the source order for complete one-to-one sequences of result wrappers.
+    // A fragment, reordered block, mixed links or missing caption falls back
+    // to unique-title matching and leaves ambiguous offers independent.
+    var ordered=[], captions=links.filter(l=>l.wrapped && !l.ambiguous && /^\d{9,15}$/.test(l.id));
+    lines.forEach(function(line,i){
+      if(!/Opens in a new window or tab\s*$/i.test(line))return;
+      var j=i;
+      if(/^Opens in a new window or tab\s*$/i.test(line.trim())){
+        while(j>0 && !lines[--j].trim()){}
+      }
+      var title=ebayCaption(lines[j]);
+      if(/\btyler\s+black\b/i.test(title))ordered.push({i,title});
+    });
+    if(ordered.length>=2 && ordered.length===links.length && captions.length===links.length &&
+       new Set(captions.map(l=>l.id)).size===ordered.length && !/https?:\/\/(?:www\.)?ebay\.|i\.ebayimg\.com/i.test(text) &&
+       ordered.every((r,i)=>r.title===ebayCaption(captions[i].title))){
+      ordered.forEach(function(r,i){
+        var l=captions[i];
+        lines[r.i]+="\nhttps://www.ebay.com/itm/"+l.id;
+        Array.from(new Set(l.keys||[])).filter(k=>/^[\w~-]{1,96}$/.test(k)).slice(0,4).forEach(function(k){
+          lines[r.i]+="\nhttps://i.ebayimg.com/images/g/"+k+"/s-l1200.jpg";
+        });
+      });
+      return lines.join("\n");
+    }
     var next="", insert=new Map();
     for(var i=lines.length-1;i>=0;i--){
       var line=lines[i].trim();
@@ -6696,251 +6735,936 @@ function COMCScannerPanel(props) {
     return results;
   }
   function matchTylerEbay(p, cards) {
-    var title = String(p.rawSet || "");
-    if (!/\btyler\s+black\b/i.test(title) || !p.year) return null;
-    delete p.matchReview;
-    delete p.matchOptions;
-    function review(reason){p.matchReview=reason;return null;}
-    if (/\b(?:lots?|bundle|reprint|replica|facsimile|custom|digital|pick your|you pick|choose your|set builder|break spots?)\b/i.test(title)) return review("Check listing type");
-    if (/\b(?:\d+\s*cards\b|\d+\s*x\b|x\d+|multi[\s-]*card|pair|duo|rookie\s*(?:&|and|\+)\s*rookie debut)\b/i.test(title.replace(/\b20\d\d\b/g,"").replace(/\b(?:1|one)\s+card\b|\bx[\s-]*fractors?\b/ig," "))) return review("Check listing quantity");
-    if (p.conflictingYears) return review("Multiple years");
-    if (p.conflictingRuns) return review("Multiple serial numbers");
-    var numbers = new Set((title.match(/\b(?:US(?:CS?)?[ _‐‑‒–—-]*\d{2,3}[a-z]?|BDC?[ _-]*200|89US[ _-]*11|TA-BMS|GSD-TB|CDA-TB)\b/ig)||[]).map(number));
-    if(numbers.size>1)return review("Multiple card numbers");
-    var debut=/\b(?:rookie|mlb|rc)\s+debut\b/i.test(title) ||
-      (p.year==="2024" && /\bupdate\b/i.test(title) && /\bdebut\b/i.test(title) && !/\bpro\s+debut\b/i.test(title));
-    var printed=number(p.cardNo||p.cardNoClean);
-    if(debut && p.year==="2024" && /^(?:us144|usc174|uscs144)$/.test(printed))return review("Debut conflicts with the card number");
-    if (p.serial && p.printRun && (+p.serial<1 || +p.serial>+p.printRun)) return review("Check serial number");
-    var plate=window.CollectionScanner.plateMatch(p,cards,HIDDEN_DUPES);
-    if(plate!==undefined) {
-      if(plate && !window.CardCatalog.isChecklistCard(plate.card))return review("Verify the plate catalogue entry");
-      return plate;
-    }
-    function words(value) {
-      return String(value || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\(not_on_tcdb\)/g,"")
-        .replace(/\b(holo|rainbow|diamante|crackle|silver|gold|blue|red|green|orange|yellow|purple|pink|aqua|black)[ -]?foil(s)?\b/g,"$1 foil")
-        .replace(/\b(?:holographic|holo)[\s-]*foil\b/g,"holo foil").replace(/\bsand[\s-]*glitter\b/g,"sandglitter")
-        .replace(/\b(?:super[\s-]*fractors?)\b/g,"superfractor").replace(/\bfoil[\s-]*fractors?\b/g,"foilfractor")
-        .replace(/\bfrozen[\s-]*fractors?\b/g,"frozenfractor").replace(/\bdie[\s-]*cut\b/g,"diecut")
-        .replace(/\bgolden mirror(?: image)?(?: variation)?\b/g,"golden mirror")
-        .replace(/\bbowman['’]s\b/g,"bowmans").replace(/\btopps tier\s*1\b/g,"topps tier one")
-        .replace(/\bcosmic chrome\b/g,"chrome cosmic").replace(/\bbowman chrome draft\b/g,"bowman draft chrome")
-        .replace(/\bbowman draft chrome sapphire\b/g,"bowman draft sapphire").replace(/\bsapphire edition\b/g,"sapphire")
-        .replace(/\b(prizm|crystal)s\b/g,"$1")
-        .replace(/\bray[\s-]*wave\b/g,"raywave").replace(/\bx[\s-]*fractors?\b/g,"xfractor")
-        .replace(/\blava[\s-]*lamp\b/g,"lavalamp").replace(/\bmini[\s-]*diamonds?\b/g,"minidiamond")
-        .replace(/\b(?:autograph(?:s|ed)?|autos?|au|signatures?|signed)\b/g,"auto")
-        .replace(/\b(?:refractors?|refr?|refrac)\b/g,"refractor").replace(/\bvariations\b/g,"variation")
-        .replace(/\bplates\b/g,"plate").replace(/\b(?:patch(?:es)?|jerseys?|relics?|swatches?|threads?)\b/g,"swatch")
-        .replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ");
-    }
-    function number(value){return String(value || "").toLowerCase().replace(/[^a-z0-9]/g,"");}
-    function contains(hay,needle){return !!needle && (" "+hay+" ").includes(" "+needle+" ");}
-    var raw = words(title.replace(/\btyler\s+black\b/ig," ").replace(/(?:#\s*)?\b\d+\s*\/\s*\d+\b|#?\s*\/\s*\d+\b/g," "));
-    if(p.year==="2024" && contains(raw,"stadium club")){
-      raw=raw.replace(/\bmember only\b/g,"members only");
-      if(!contains(raw,"gold"))raw=raw.replace(/\brainbow foil(?: board)?\b/g,"rainbow foilboard");
-    }
-    if(p.year==="2021" && printed==="bdc200" && contains(raw,"bowman draft") && contains(raw,"refractor") &&
-        !/\b(?:sapphire|paper|edition|chrome)\b/.test(raw))raw+=" chrome";
-    if(p.year==="2024" && /\btopps update(?: series)? chrome\b/.test(raw) && !/^t?89cu91$/.test(printed))
-      raw=raw.replace(/\btopps update(?: series)? chrome\b/,"topps chrome update");
-    if(p.year==="2024" && contains(raw,"topps chrome update") && !contains(raw,"sapphire"))
-      raw=raw.replace(/\blava\b/g,"lavalamp");
-    if(p.year==="2024" && (contains(raw,"topps update") || /^(?:us144|us150)$/.test(printed))) {
-      raw=raw.replace(/\bcrackle foil(?: board)?\b/g,"crackle foilboard")
-        .replace(/\bjack o ?lanterns?\b/g,"holiday jack o lanterns");
-    }
-    if(p.year==="2024" && contains(raw,"topps archives"))raw=raw.replace(/\bfoil(?: board)?\b/g,"foilboard");
-    if(p.year==="2022" && contains(raw,"bowman platinum"))raw=raw.replace(/\bice foil(?: board)?\b/g,"ice foilboard");
-    // Keep release-specific synonyms local. A Prizm in another set is not a Holo.
-    raw=raw.replace(/\bcarolina mudcats\b/g," ").replace(/\bbowman baseball draft\b/g,"bowman draft")
-      .replace(/\btopps 20[12]\d update\b/g,"topps update");
-    if(p.year==="2022" && printed==="136")raw=raw.replace(/\btopps heritage (?:minors|milb)\b/,"topps heritage minor league");
-    if(p.year==="2021" && contains(raw,"bowman draft") && contains(raw,"asia") && (printed==="bdc200" || !printed && contains(raw,"chrome")))
-      raw=raw.replace(/\bmojo\b/g," ").replace(/\basia\b/g,"chrome asia refractor").replace(/\s+/g," ").trim();
-    // The Invicta and Scouts base inserts are often advertised as refractors.
-    // Preserve every colour, pattern and serial for parallel matching.
-    if(p.year==="2022" && contains(raw,"bowman") && contains(raw,"invicta") && (!printed || printed==="bi21")) {
-      raw=raw.replace(/\bbowman draft chrome\b/g,"bowman chrome");
-      if(!printed)printed="bi21";
-    }
-    if(p.year==="2024" && (printed==="btp35" || /\bscouts? (?:s )?top 100\b/.test(raw)))
-      raw=raw.replace(/\bbowman chrome\b/g,"bowman");
-    if (p.year==="2024" && contains(raw,"prospect edition")) raw=raw.replace(/\bprizm\b/g,"holo");
-    if (p.year==="2024" && contains(raw,"topps update")) raw=raw.replace(/\bghosts?(?: foil)?\b/g,"holiday ghosts");
-    if (p.year==="2026" && (printed==="us138" || contains(raw,"topps update")))
-      raw=raw.replace(/\bgold mirror\b/g,"golden mirror").replace(/\bsandglitter foil\b/g,"sandglitter").replace(/\bsilver crackle foil(?:board)?\b/g,"silver crackle");
-    if (/\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title) && !/\b(?:artist|press|photographer['’]?s) proof\b/i.test(title) && !/\b(?:unsigned|signed|auto|autographed|autograph)\b/i.test(title))return review("Verify proof signature and finish");
-    var isProof = /\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title.replace(/\b(?:artist|press|photographer['’]?s) proof\b/ig,""));
-    if (!isProof && /\b(?:(?:non|no|without|ip|in person|hand|aftermarket) ?auto|unsigned|ttm auto|through the mail)\b/.test(raw))
-      return review("Check signature type");
-    var explicitOne=/\b(?:superfractor|foilfractor|printing plate)\b/.test(raw);
-    if(explicitOne && p.printRun && +p.printRun!==1) return review("Conflicting print run");
-    var cardNo = printed, run = String(p.printRun || (explicitOne?"1":""));
-    // The matching insert number identifies the 1989 Silver Pack design.
-    // “Silver Pack” describes the pack, not a parallel colour.
-    if (p.year==="2024" && /^t?89cu91$/.test(cardNo) && !isProof &&
-        contains(raw,"topps") && contains(raw,"update") && (contains(raw,"silver pack") || contains(raw,"mojo")) &&
-        !/\b(?:sapphire|bowman|archives|heritage|cosmic|finest|stadium|gilded|inception|platinum)\b/.test(raw)) {
-      cardNo="t89cu91";
-      raw=raw.replace(/\btopps chrome update\b/,"topps update chrome").replace(/\bsilver pack\b/g,"chrome")
-        .replace(/\bmojo\b/g,"chrome")+" 1989 35th anniversary";
-      if(run && run!=="1" || /\b(?:blue|green|gold|red|orange|purple)\b/.test(raw))raw+=" refractor";
-    }
-    // A stated debut can identify the number. Missing "debut" cannot.
-    if (!cardNo && debut && p.year==="2024" && !/\b(?:sapphire|auto|swatch)\b/.test(raw)) {
-      if(contains(raw,"topps chrome update")) cardNo="usc124";
-      else if(contains(raw,"topps update") && !contains(raw,"chrome")) cardNo="us150";
-    }
-    var available = cards.filter(function(c){
-      return !c.archived && !c.isTestCard && !c.checklistAliasOf && !(typeof HIDDEN_DUPES !== "undefined" && HIDDEN_DUPES.has(c.id)) &&
-        cardYear(c) === String(p.year) && (!cardNo || number(c.cardNumber)===cardNo) && !!window.CardCatalog.isProof(c) === isProof &&
-        !window.CollectionScanner.plateInfo(c.cardSet).plate && (!isProof || window.CardCatalog.getInfo(c).verification!=="unverified");
-    });
-
-    if (!available.length) {
-      if (isProof) return review("Verify proof finish and signature");
-      if (cardNo && cards.some(c=>number(c.cardNumber)===cardNo && cardYear(c)!==String(p.year)))
-        return review("Year conflicts with #"+(p.cardNo || p.cardNoClean));
+    var t=String(p.rawSet||"").normalize("NFKC").replace(/[‐‑‒–—]/g,"-").replace(/_/g," ").replace(/(\d)(?=Tyler\s+Black\b)/ig,"$1 ").replace(/\s+/g," ").trim();
+    if(!/\btyler\s+black\b/i.test(t))return null;
+    function hold(reason){
+      p.matchReview=reason;
+      delete p.matchOptions;
       return null;
     }
-    // A year and a printed US/USC number can identify Update even if the
-    // seller omitted “Topps” or “Update”. Never guess between two products.
-    var updateCode=!isProof && run!=="1" && /^(?:us(?:144|150|138)|usc(?:124|174))$/.test(cardNo) &&
-      new Set(available.map(c=>c.product)).size===1 &&
-      !/\b(?:sapphire|cosmic|bowman|finest|archives|heritage|gilded|stadium|platinum|inception|pristine|leaf|panini|donruss|prizm|pro debut|silver pack|big league|series (?:1|2|one|two))\b/.test(raw);
-    if(contains(raw,"silver pack") && /^usc?\d+$/.test(cardNo))return review("Check the Silver Pack card number");
-    var productRank = available.map(function(c){
-      var product = words(c.product.replace(/^\d{4}\s+/,""));
-      if (product==="pulse unlicensed") product="pulse";
-      var alias="";
-      if(product==="topps chrome update" && /^usc(?:124|174)$/.test(cardNo) && !/\b(?:sapphire|cosmic|bowman|finest|archives|heritage|gilded|stadium|platinum)\b/.test(raw)){
-        if(contains(raw,"topps chrome"))alias="topps chrome";
-        else if(contains(raw,"chrome update"))alias="chrome update";
+    // Reject additional cards before looking for a single checklist row.
+    var contents=t.replace(/\b20[12]\d\b/g," ").replace(/\bx[\s-]*fractors?\b/ig," ");
+    if(/^\s*\((?:[2-9]|\d{2,})\)|\b(?:[2-9]|\d{2,})[ -]*(?:rookie[ -]*)?cards\b|\b(?:rc|rookie)(?: card)?\s*(?:&|and|\+)\s*(?:rookie\s+)?debut\b|\+\s*(?:base|debut card|yellow debut|refractor)\b|\b(?:rookie|debut)\b.*\+\s*(?:[a-z]+ )?base\b/i.test(contents) ||
+       /\bPDP\d+\b.*\bPDP\d+\b/i.test(t) || /(?:#(?:[a-z]+\s*-?\s*)?\d+).*?(?:\s\/\s|\band\b|&|\+).*?#(?:[a-z]+\s*-?\s*)?\d+\b/i.test(t))return hold("Check listing quantity");
+    if(/\b(?:two|three|four|five|six|seven|eight|nine|ten)\s+(?:rookie\s+)?cards\b|\b(?:plus|and)\s+(?:base|paper|chrome|refractor)\b|\bfake\b|\bwrong back\b/i.test(t))return hold("Check listing type");
+    var codes=t.toUpperCase().replace(/#\s+/g,"#").replace(/#\d+\s*\/\s*\d+|#\d+ FOR \$|#\d{4,}\b/g," ").match(/#(?:[A-Z]{1,5}(?:-[A-Z0-9]{1,6}|\d{1,4})|\d{2,3})\b/g)||[];
+    if(new Set(codes.map(c=>c.replace("-","").replace(/^#BTP35$/,"#35"))).size>1)return hold("Multiple card numbers");
+    if(/\b(?:us(?:cs?)?[- ]?\d{3}|topps update)\b/i.test(t) && /\b(?:bowman|panini|donruss)\b/i.test(t))return hold("Multiple releases");
+    if(/\bhand[ -]?signed\b/i.test(t))return hold("Check signature");
+    if(/\b2021\b/.test(t) && /\b(?:1st|first) edition\b/i.test(t) && /\bbdc[- ]?200\b/i.test(t) && !/\bsapphire\b/i.test(t))return hold("Check release");
+    if(/\b2021\b/.test(t) && /\bprizm\b/i.test(t) && /\bvelocity\b/i.test(t) && /\b(?:mojo|wave|pulsar|hyper)\b/i.test(t))return hold("Check finish");
+    var old=originalTylerEbay(p,cards);
+    if(p.conflictingYears || p.conflictingRuns || /^(?:Check listing|Multiple |Conflicting |Debut conflicts)/.test(p.matchReview||""))return old;
+    if(/\b(?:lots?|bundles?|reprints?|replicas?|facsimile|custom|digital|proofs?|pre[ -]?production|printing plates?|pick your|you pick|choose your|set builder|break spots?)\b/i.test(t))return old;
+    var year=Number(p.year);
+    var id=(!year || year<2024) && tylerEarly(t,p,cards,old) ||
+      (!year || year===2024) && tylerUpdate(t,p,cards,old) ||
+      (!year || year>=2024) && tylerOther(t,p,cards,old);
+    if(id===-1)return hold("Check card details");
+    if(!id)return old;
+    var card=cards.find(c=>c.id===id && !c.archived && !c.isTestCard && !c.checklistAliasOf && !c.unresolvedPlate);
+    if(!card || year && Number(card.product.slice(0,4))!==year)return old;
+    delete p.matchReview;
+    delete p.matchOptions;
+    return {card:card,score:100};
+
+    // Early prospect issues. IDs are stable checklist keys. Product, printed number,
+    // print run and finish must agree before a title can supply a new assignment.
+    function tylerEarly(t,p,cards,original) {
+      let year=+p.year;
+      if ((year && (year<2021 || year>2023)) || !/tyler\s+black\b/i.test(t) ||
+          p.conflictingYears || p.conflictingRuns || /^(Check listing|Check serial|Multiple )/.test(p.matchReview||"")) return 0;
+      // Preserve the scanner's lot guards even for pages without a parsed year.
+      const printedRefs=t.match(/\b(?:pdp|bdc?|pdc?|top)[ _-]?\d+\b/ig)||[];
+      if (new Set(printedRefs.map(ref=>ref.toLowerCase().replace(/[ _-]/g,""))).size>1 ||
+          /(?:\+|&|\band\b)\s*(?:base|paper|chrome)\b|^\s*\(\s*(?:[2-9]|\d{2})\s*\)|\b(?:[2-9]|\d{2})\s*(?:x\b|cards?\b)/i.test(t) ||
+          /\btyler\s+black\s*,\s*(?!(?:milwaukee|brewers|carolina|bowman|topps|panini|leaf)\b)[a-z]{3,}\s+[a-z]{3,}\b/i.test(t)) return 0;
+      const s=t.toLowerCase().replace(/tyler\s+black\b/g," ").replace(/carolina mudcats?/g,"mudcats")
+        .replace(/\bray[\s-]*wave\b/g,"raywave").replace(/\b(bowman)['’]s\b/g,"$1")
+        .replace(/\b(?:sgc|bgs|psa|cgc)\s*10\s*\/\s*10\b/g,"graded")
+        .replace(/\(\s*ref\s+\d+\s*\)/g," ").replace(/\b(?:refractors?|refrac|ref)\b/g,"refractor").replace(/\bauto(?=\d)/g,"auto ")
+        .replace(/[^a-z0-9]+/g," ").trim();
+      const has=re=>re.test(s), num=x=>String(x||"").toLowerCase().replace(/[^a-z0-9]/g,"");
+      if (!year) {
+        if (has(/\b(?:leaf (?:trinity|valiant)|prizm draft picks|bdc? ?200|cda ?tb)\b/) ||
+           (has(/\b1st bowman\b/) && has(/\bchrome\b/))) year=2021;
+        else return 0;
       }
-      if(product==="topps update" && /^us(?:144|150|138)$/.test(cardNo) && contains(raw,"update") && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic)\b/.test(raw))alias="update";
-      if(product==="topps update" && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic|bowman|finest|stadium|gilded|inception|platinum)\b/.test(raw) &&
-         (cardNo==="89us11" && (contains(raw,"1989") || contains(raw,"35th anniversary")) || cardNo==="us138" && p.year==="2026" && contains(raw,"sandglitter")))alias="topps";
-      if(!alias && updateCode && product==="topps update" && !contains(raw,"chrome"))alias=product;
-      if(!alias && updateCode && product==="topps chrome update" && !contains(raw,"paper") &&
-          (!contains(raw,"topps update") || contains(raw,"chrome")))alias=contains(raw,"chrome")?"chrome":product;
-      return {card:c,product:contains(raw,product)?product:alias||product,rank:contains(raw,product)?100+product.length:(alias?85:words(p.product)===product?70:0)};
-    });
-    var highest = Math.max.apply(null,productRank.map(function(c){return c.rank;}));
-    if (!highest) {
-      if(run==="1" || isProof)return review("Verify the set and finish");
-      if(!cardNo && contains(raw,"bowman") && contains(raw,"auto")) return review("Autograph set or card # missing");
-      var suggestion=matchEbayByTitleScan(p,available);
-      if(suggestion)p.matchReview="Check the release";
-      return suggestion?Object.assign({},suggestion,{score:80}):null;
+      const prior=original && original.score>=90 && !original.variantMismatch ? original.card.id : 0;
+      const auto=!!p.isAuto || has(/\b(?:autos?|au|autograph(?:s|ed)?|signatures?|signed)\b/);
+      const bow=has(/\bbowmans?\b/), prizm=has(/\b(?:prizms?|przim)\b/);
+      const leaf=has(/\bleaf\b/), pro=has(/\bpro d+ebut\b/);
+      const gradePair=/\b(?:sgc|psa|bgs|cgc)\s*10\s*\/\s*10\b/i.test(t);
+      const n=+p.printRun;
+      let no=num(p.cardNoClean||p.cardNo).replace(/tyler$/,"");
+      if (/^\d+$/.test(no) && (new RegExp("#\\s*"+no+"\\s*/\\s*\\d").test(t) ||
+          /#\s*\d+\s+overall prospect/i.test(t))) no="";
+      if (n && p.serial && (+p.serial>n || +p.serial<1)) return 0;
+      if (has(/\b(?:ip|in person|aftermarket|ttm|psa dna|coa|bas|jsa)\b/) ||
+         (has(/\bsigned\b/) && ((pro && has(/\b(?:base set|signed baseball card)\b/)) || (year===2021 && bow && !leaf && !has(/\b(?:cda ?tb|b21 ?tb|best)\b/))))) return auto ? -1 : 0;
+      if (has(/\b(?:unsigned|proofs?|preproduction|pre production|lots?|bundle|reprint|replica|facsimile|custom|digital|pick your|you pick|choose your|set builder|break|plates?|redemption|superfractor|super fractor|foilfractor|pair|duo|multi card|x\d+)\b/)) return 0;
+      const ice=has(/\bi(?:ce|cy)\b/), refr=has(/\brefractor\b/);
+      const first=has(/\b(?:1st|first) (?:edition|ed)\b/), sapphire=has(/\bsapphire\b/);
+      const crusade=has(/\b(?:crusade|c ?tb)\b/);
+      const colors=s.match(/\b(?:red|green|blue|silver|gold|purple|pink|orange|aqua|teal|yellow|black|white|bronze|navy|fuchsia|emerald|burgundy|magenta|lime|ruby)\b/g)||[];
+      const texture=has(/\b(?:wave|velocity|ice|icy|crystals?|mojo|sparkle|speckle|raywave|lava|atomic|hyper|pulsar|shimmer|rainbow|stars?|scope|snakeskin|snake skin|diamond|asia|xfractor|vinyl|donut|foil|foilboard|holo|holofoil|pattern|kaleidoscope|die cut|variation|parallel)\b/);
+      const explicitPatterns=s.match(/\b(?:wave|raywave|lava|velocity|mojo|atomic|shimmer|hyper|pulsar|scope|vinyl|kaleidoscope)\b/g)||[];
+      const plain=!colors.length && !texture && !refr && !n;
+      function pick(id,extra="",allowUnlistedRun=false) {
+        const c=cards.find(c=>c.id===id);
+        if (!c || c.archived || +c.product.slice(0,4)!==year || (n && +c.copies!==n && (c.copies || !allowUnlistedRun))) return 0;
+        const printed=num(c.cardNumber);
+        if (no && no!==printed && !(no==="33" && printed==="pdp33") &&
+          !(no==="180" && /^pdc?180$/.test(printed)) && !(no==="03" && printed==="3") &&
+          !(no==="tb" && printed==="bmatb") && !(auto && (id===11 || id===464) && /^[1-9]$/.test(no) && /#\s*\d\s*$/.test(t))) return 0;
+        const variant=(c.cardSet+" "+extra).toLowerCase().split(/[^a-z]+/);
+        if (explicitPatterns.some(pattern=>!variant.includes(pattern))) return 0;
+        return colors.every(color=>variant.includes(color)) ? id : 0;
+      }
+      // A grade is not a print run. Velocity and Crusade are not ordinary Blue and Silver.
+      if (year===2022 && bow && has(/\bsterling\b/) && gradePair && plain && auto) return pick(464);
+      if (year===2022 && pro && auto && n===150 && has(/\bblue\b/) && !has(/\bchrome\b/)) return pick(492);
+      if (year===2021 && bow && first && !sapphire && !auto && n===150 && has(/\bblue\b/) && !has(/\bsky\b/)) return pick(61);
+      if (year===2021 && prizm && !auto) {
+        if (crusade && plain && (s.match(/\bprizms?\b/g)||[]).length<=1) return pick(342);
+        if (!crusade && has(/\bvelocity\b/) && has(/\bblue\b/) && !has(/\b(?:mojo|wave|hyper)\b/)) return pick(341);
+      }
+      if (prior) return 0;
+
+      if (year===2021 && (bow || has(/\bcda ?tb\b/))) {
+        if (has(/\bbest\b/)) {
+          if (!auto && no!=="b21tb") return 0;
+          if (n===75) return pick(80);
+          if (refr && !n && !has(/\b(?:lava|atomic|wave)\b/)) return pick(89);
+          return plain ? pick(77) : 0;
+        }
+        if (has(/\b(?:sterling|inception|mega|platinum|invicta|heritage|update|pro debut|mojo|asia|atomic|ice|shimmer|xfractor|swing)\b/)) return 0;
+        const paper=has(/\b(?:bd ?200|paper)\b/), chrome=has(/\b(?:bdc ?200|chrome)\b/);
+        const cda=has(/\bcda ?tb\b/), draft=has(/\bdraft\b/);
+        if (!(paper || chrome || cda || draft || first || sapphire) || (paper && chrome)) return 0;
+        if (auto || cda) {
+          if (paper || sapphire || first || has(/\bbdc ?200\b/)) return 0;
+          if (has(/\braywave\b/)) return pick(13);
+          if (has(/\bwave\b/)) {
+            if (has(/\bblue\b/)) return pick(17);
+            if (has(/\bblack\b/) && n===1) return pick(15);
+            if (has(/\bgold\b/)) return pick(19);
+            return 0;
+          }
+          if (has(/\b(?:sparkle|speckle)\b/)) return pick(31);
+          if (has(/\blava\b/) && !has(/\baqua\b/)) return 0;
+          if (n===199 || has(/\baqua lava\b/)) return pick(12);
+          if (n===75) return pick(14);
+          if (has(/\btrue blue\b/)) return pick(16);
+          if (has(/\btrue gold\b/)) return pick(18);
+          if (n===99 || has(/\bgreen\b/)) return pick(20);
+          if (n===25 || has(/\borange\b/)) return pick(21);
+          if (n===250 || has(/\bpurple\b/)) return pick(26);
+          if (n===499) return pick(30);
+          // Two slab grades alone cannot certify which autograph issue is pictured.
+          if (!cda && /\b(?:psa|sgc|bgs|cgc)\s*\d+(?:\.\d+)?\s*[-/]\s*\d+\b/i.test(t)) return 0;
+          return plain && (cda || (chrome && has(/\b1st\b/))) ? pick(11) : 0;
+        }
+        if (sapphire || (n===20 && chrome && has(/\baqua\b/))) {
+          if (has(/\b(?:wave|raywave|lava|sparkle|speckle|foil|paper)\b/)) return 0;
+          if (has(/\baqua\b/)) return pick(69);
+          if (has(/\bgold\b/)) return pick(70);
+          if (has(/\byellow\b/)) return pick(76);
+          return !n && !texture ? pick(68,"blue") : 0;
+        }
+        if (first) return plain && !chrome ? pick(60) : 0;
+        if (paper) {
+          if (chrome || refr || texture) return 0;
+          if (has(/\bpurple\b/)) return pick(57);
+          if (has(/\bsky blue\b/)) return pick(59);
+          return plain && has(/\bbd ?200\b/) ? pick(2) : 0;
+        }
+        if (has(/\braywave\b/)) return pick(9);
+        if (has(/\b(?:sparkle|speckle)\b/)) return has(/\bgreen\b/) ? pick(36) : pick(47);
+        if (has(/\bwave\b/)) return 0;
+        if (has(/\baqua lava\b/)) return pick(7);
+        if (has(/\byellow\b/) && n===75) return pick(49);
+        if (has(/\blava\b/)) return 0;
+        if (has(/\bsky blue\b/) && (chrome || refr)) return pick(46);
+        if (has(/\bblue\b/) && (chrome || refr)) return pick(10);
+        if (has(/\bpurple\b/) && (chrome || refr)) return pick(42);
+        if (refr && !texture && !n && (chrome || draft)) return pick(45);
+        if (plain && has(/\bbdc ?200\b/)) return pick(6);
+        return plain && draft && has(/\bbase\b/) && !chrome ? pick(2) : 0;
+      }
+      if (year===2021 && leaf && auto) {
+        const ba=has(/\bba ?tb1\b/);
+        if (has(/\bpro set\b/)) {
+          if (has(/\bcracked ice\b/) && has(/\bred\b/)) return pick(389);
+          if (has(/\bmojo\b/) && has(/\borange\b/)) return pick(399);
+          if (has(/\bwave\b/) && has(/\bblue\b/)) return pick(419);
+          if (n===35 && has(/\bblue\b/) && !texture) return pick(406);
+        } else if (has(/\bflash\b/)) {
+          if (has(/\b(?:flash forward|ff ?tb1)\b/)) {
+            if (has(/\bgreen\b/)) return pick(94);
+            if (n===99) return pick(95);
+            if (has(/\bpink\b/)) return pick(97,"",n===15);
+            if (has(/\bblue\b/)) return pick(98);
+            if (has(/\bpurple\b/)) return pick(99,"",n===75);
+          } else if (ba) return has(/\bnavy\b/) ? pick(104) : plain ? pick(93) : 0;
+        } else if (has(/\btrinity\b/)) {
+          const clear=has(/\b(?:clear|acetate|ca ?tb1)\b/), patch=has(/\b(?:patch|pa ?tb1|jersey)\b/);
+          if (+ba + +clear + +patch!==1) return 0;
+          const table=clear ? {10:250,75:253,99:254} : patch ? {99:264,50:266} : {75:259,99:268,25:269,50:270};
+          return ba && plain ? pick(248) : pick(table[n]);
+        } else if (has(/\bvaliant\b/)) {
+          if (has(/\b(?:fearless|fp ?tb1)\b/) && n===75) return pick(276);
+          if (ba) return plain ? pick(272) : n===25 ? pick(285) : n===35 ? pick(286) : 0;
+        } else if (has(/\bmetal\b/)) {
+          const future=has(/\b(?:fs ?tb1|future stars?)\b/), state=has(/\b(?:sp ?tb1|state pride)\b/);
+          if (+ba + +future + +state!==1 || n===1) return 0;
+          if (future && has(/\b(?:sil|silver)\b/) && has(/\b(?:crk ice|cracked ice|crystals?)\b/)) return pick(164);
+          if (future && n===35 && has(/\bblue\b/) && !has(/\b(?:wave|mojo|crystals?)\b/)) return pick(128);
+          if (state && has(/\brwb mojo\b/)) return pick(242);
+          if (state && has(/\bblack rainbow\b/)) return pick(206,"",n===15);
+          if (state && has(/\bblue wave\b/)) return pick(211);
+          if (ba && has(/\bblue crystals?\b/)) return pick(117,"",n===15);
+          if ((ba || future) && has(/\bpurple wave\b/)) return future ? pick(155,"",n===25) : pick(191,"",n===15);
+          if (ba && has(/\bsilver mojo\b/)) return pick(201);
+          if (ba && has(/\bsilver wave\b/)) return pick(202);
+          if (ba && plain && !has(/\b(?:prismatic|prizm)\b/)) return pick(112);
+        }
+        return 0;
+      }
+      if (year===2021 && has(/\b(?:elite|extra edition|e e e)\b/)) {
+        if (has(/\b(?:college tickets?|cto ?tb)\b/)) {
+          if (auto || has(/\bvinyl\b/)) return 0;
+          return has(/\bholo\b/) ? pick(302) : has(/\bgold\b/) ? pick(300) : pick(299);
+        }
+        if (auto) {
+          if (has(/\baspirations\b/) && n===24) return pick(323);
+          return plain && !has(/\b(?:status|prime|decade|aspirations)\b/) ? pick(321) : 0;
+        }
+        if (has(/\bdecade\b/) && n===999) return pick(291,"silver");
+        if (has(/\baspirations\b/) && n===249) return pick(292);
+        if (has(/\bprime numbers\b/)) return n===190 ? pick(305) : n===10 ? pick(315) : 0;
+        if (has(/\bstatus green\b/)) return pick(331);
+        if (has(/\bpink\b/)) return pick(304);
+        return 0;
+      }
+      if (year===2021 && prizm && !auto && !has(/\b(?:chronicles|pd ?33|vinyl|finite)\b/)) {
+        if (crusade) {
+          if (has(/\bsilver\b/) && !has(/\b(?:mojo|wave|velocity)\b/)) return pick(347);
+          if (has(/\bgold\b/)) return pick(345);
+          return 0;
+        }
+        if (!has(/\b(?:draft|dp|pdp ?33)\b/)) return 0;
+        if (has(/\bvelocity\b/)) return has(/\bred\b/) ? pick(366) : has(/\bpink\b/) ? pick(360) : 0;
+        if (has(/\bgreen pulsar\b/)) return pick(350);
+        if (has(/\bgreen\b/) && has(/\byellow\b/) && has(/\bhyper\b/)) return pick(352);
+        if (has(/\bneon orange\b/)) return pick(359);
+        if (has(/\bsnake ?skin\b/)) return pick(369);
+        if (has(/\bsilver\b/) && !texture) return pick(368);
+        return plain && /^(?:pdp)?33$/.test(no) ? pick(334) : 0;
+      }
+      if (year===2022 && bow) {
+        if (has(/\binvicta\b/) && !auto) {
+          if (has(/\batomic\b/)) return pick(437);
+          if (has(/\bgold\b/)) return pick(438);
+          if (has(/\borange\b/)) return pick(439);
+          if (!texture && !n) return pick(435);
+        }
+        if (has(/\b(?:mega|mojo|bma ?tb)\b/) && auto && !has(/\b(?:wave|ice|shimmer|sparkle|speckle)\b/)) {
+          if (has(/\bblue\b/)) return pick(431);
+          if (has(/\bgreen\b/)) return pick(432);
+          if (!n) return pick(434);
+        }
+        if (has(/\binception\b/) && auto) {
+          if (n===248) return pick(442);
+          if (has(/\bgold pattern\b/)) return pick(446);
+        }
+        if (has(/\bplatinum\b/) && !auto) {
+          if (ice) {
+            if (has(/\baqua\b/)) return pick(451);
+            if (n===299) return pick(453,"green");
+            if (has(/\bgreen\b/) && (!n || n===99)) return pick(457);
+            return !n ? pick(458,"white") : 0;
+          }
+          if (has(/\bgold\b/)) return pick(455);
+          if (plain && (no==="top71" || has(/\bprospects?\b/)) && !has(/\b(?:cards|bar)\b/)) return pick(450);
+        }
+        if (has(/\bsterling\b/) && auto) {
+          if (has(/\bwave\b/)) return pick(475,"silver");
+          if (plain) return pick(464);
+        }
+        return 0;
+      }
+      if (year===2022 && has(/\bheritage\b/) && !auto && plain && (no==="136" || has(/\b(?:minors?|topps)\b/))) return pick(481);
+      if (year===2022 && pro) {
+        if (has(/\b(?:chrome|pdc ?180)\b/)) return !auto && refr && n===99 ? pick(504) : 0;
+        if (auto) return plain && has(/\bautograph(?:ed|s)?\b/) ? pick(490) : 0;
+        if (has(/\baqua\b/)) return pick(489);
+        if (has(/\bfuchsia\b/)) return pick(506,"pink");
+        if (has(/\borange\b/)) return pick(509);
+        if (plain) return pick(488);
+      }
+      if (year===2023 && has(/\bbiloxi shuckers\b/) && !auto && plain) {
+        if (has(/\btop prospects?\b/)) return pick(512);
+        return /^0?3$/.test(no) ? pick(511) : 0;
+      }
+      if (year===2023 && has(/\bdonruss\b/) && !auto && !has(/\b(?:optic|stars?|liberty|america|independence|press|rated)\b/)) {
+        if (n===412) return pick(519,"silver");
+        if (has(/\borange\b/)) return pick(523);
+        if (has(/\bpink\b/)) return pick(524);
+        if (has(/\bpurple\b/)) return pick(525);
+        if (has(/\bred\b/)) return pick(527);
+      }
+      if (year===2023 && leaf && auto && has(/\btop 100\b/) && has(/\bfire\b/) && n===10) return pick(559);
+      if (year===2023 && prizm && (auto || no==="sigtb") && !has(/\b(?:draft|panini usa|pulsar|vinyl)\b/)) {
+        if (has(/\bblack gold shimmer\b/)) return pick(633);
+        if (has(/\bpurple\b/) && n===99 && !texture) return pick(644);
+        if (has(/\bwhite sparkle\b/)) return pick(648);
+        if (plain && no==="sigtb") return pick(630);
+      }
+      return 0;
     }
-    var pool = productRank.filter(function(c){return c.rank===highest;});
-    var allForSet=pool.slice();
-    if (run) {
-      var sameRun=pool.filter(function(c){return String(c.card.copies || "")===run;});
-      if (!sameRun.length) return review("No matching print run");
-      pool=sameRun;
+
+    // Distinguish Update's paper, Chrome, Sapphire and insert numbering systems.
+    // A number, an explicit debut or a named insert is required. "Rookie" alone
+    // cannot tell the standard card from the Rookie Debut.
+    function tylerUpdate(t,p,cards,original) {
+      const text=String(t||"").toLowerCase().replace(/[_‐‑‒–—-]+/g," ").replace(/[’‘']/g,"").replace(/\s+/g," ");
+      if(!/\btyler black\b/.test(text)||!/\b(?:topps|upd(?:ate)?|us(?:cs?)?\s*\d|[t]?89\s*(?:cu|us))/.test(text)) return 0;
+      if(/\b20(?!24)\d\d\b/.test(text)||p.conflictingYears||p.conflictingRuns||p.serial&&p.printRun&&(+p.serial<1||+p.serial>+p.printRun)) return 0;
+      const s=text.replace(/\btyler black\b/g," ").replace(/\b(?:2024|24)\b/g," ").replace(/\s+/g," ");
+      // Some parser versions split "1989/35th" as if it were a print run.
+      const run=+p.printRun===35&&hasAnniversary(text)?0:+p.printRun||0;
+      function hasAnniversary(value){return /\b1989\s*\/\s*35th\b/.test(value);}
+      const has=re=>re.test(s);
+      if(has(/\+|\b(?:sparkle|sparkles|neg|strato stars|spectacles?|swirls?|proof|signed|mod(?:ified)?|oversized?|jumbo|memorabilia|refracting)\b/))return 0;
+      if(run===1||has(/\b(?:lots?|bundle|sets|pair|duo|pick|choose|break|multi|quantity|combo|reprints?|replica|facsimile|custom|digital|packs|sealed|\d+\s*x|x\s*\d+|\d+\s+cards|rookie\s*(?:&|and|\+)\s*rookie debut|now|bowman|archives|panini|pro debut|heritage|stadium|cosmic|transcendent|finest|pristine|museum|ginter|platinum|s[12]|series [12]|series (?:one|two)|draft|holiday metallic|patch|swatch|relic|in person|ip|ttm|signed|unsigned|no auto|plates?|printing|super\s*fractors?|frozen\s*fractors?)\b/)) return 0;
+      const exact=original?.score>=90&&!original.variantMismatch;
+      const japan=has(/\bjapan(?:ese)?\b/);
+      const x=has(/\bx\s*(?:fractor|tractor|refractor)s?\b/);
+      const jack=has(/\b(?:jack\s*(?:o\s*)?lanterns?|pumpkins?)\b/);
+      if(japan&&has(/\bus(?:cs?)?\s*\d+/))return -1;
+      const numbers=[...new Set((s.match(/\b(?:us(?:cs?)?\s*\d{2,3}[a-z]?|su\s*1(?:44|50)|89\s*us\s*11|t89\s*cu\s*91|ra\s*tb|caeru\s*9|rr\s*23|yq\s*72|ssc\s*19|lgc\s*57)\b/g)||[]).map(x=>x.replace(/ /g,"")))];
+      if(numbers.length>1)return -1;
+      if(exact&&!x&&!jack)return 0;
+      const code=numbers[0]||"";
+      if(has(/\b(?:89\s*us\s*(?!11\b)\d+|t89\s*cu\s*(?!91\b)\d+|rr\s*(?!23\b)\d+|ssc\s*(?!19\b)\d+|yq\s*(?!72\b)\d+|caeru\s*(?!9\b)\d+|lgc\s*(?!57\b)\d+|ra\s*(?!tb\b)[a-z]{2,3})\b/))return 0;
+      const printed=String(p.cardNo||"").toLowerCase().replace(/\W/g,"");
+      if(!code&&printed&&!/^(?:(?:88us)?11|62|91|124|144|150|174|\d{4}[a-z])$/.test(printed))return 0;
+      const year=/\b(?:2024|24)\b/.test(text);
+      const update=has(/\bupd(?:ate)?\b/);
+      const auto=has(/\b(?:au|autos?|autograph(?:s|ed)?)\b/);
+      const chrome=has(/\bc(?:h)?rome\b/);
+      const debut=has(/\bdebut\b/);
+      if(!year&&!code&&!(chrome&&update&&auto&&run))return 0;
+      if(!code&&!update&&!chrome&&!japan&&!(debut&&has(/\btopps\b/)))return 0;
+      const choices=[];
+      if(code==="rr23"||has(/\bradiating rookies?\b/))choices.push("RR-23");
+      if(code==="caeru9"||has(/\ball etch\b/))choices.push("CAERU-9");
+      if(code==="lgc57"||has(/\blets go\b/))choices.push("LGC-57");
+      if(code==="yq72"||has(/\byouth\s*quake\b/))choices.push("YQ-72");
+      if(code==="ssc19"||has(/\bstratospheric\b/))choices.push("SSC-19");
+      if(code==="ratb"||auto)choices.push("RA-TB");
+      const pack=code==="t89cu91"||has(/\b(?:silver pack|mojo)\b/);
+      const retro=code==="89us11"||has(/\b(?:1989|89|35th)\b/);
+      if(pack||retro)choices.push(pack||chrome?"T89CU-91":"89US-11");
+      if(japan)choices.push("62");
+      if(has(/\b(?:image|photo) (?:variations?|sp)\b/)&&!has(/\bspeckle[d]?\b/))return 0;
+      const sapphire=has(/\bsapphire\b/)||code.startsWith("uscs");
+      if(choices.length&&!code&&/^(?:11|62|91|124|144|150|174)$/.test(printed)
+         &&!((printed==="150"&&pack&&has(/\bblue\b/))||choices[0].endsWith(printed)))return 0;
+      if(choices.length>1||choices.length&&(sapphire||debut||code&&choices[0].toLowerCase().replace("-","")!==code))return 0;
+      if(has(/\b(?:image|photo) (?:variations?|sp)\b|\b(?:variation|sp|ssp)\b/)&&!choices.length&&!has(/\b(?:speckle[d]?|pr[iy][sz]m|holiday|halloween|jack|witch|pumpkins?|sapphire)\b/))return 0;
+      // Validate the complete finish against the live checklist including the
+      // denominator. Never pick the first candidate from multiple finishes.
+      const colors=[...new Set(s.match(/\b(?:gold|green|teal|orange|red|black|blue|purple|aqua|magenta|yellow|pink|white|jade|cyan)\b/g)||[])];
+      const color=colors[0]||"";
+      const foil=has(/(?:foil(?:board)?|holo)\b/);
+      const wave=has(/\b(?:ray\s*)?waves?\b/);
+      const speckle=has(/\bspeckle[d]?\b/);
+      const prism=has(/\bpr[iy][sz]m\b/);
+      const lava=has(/\blava\b/);
+      const ref=has(/\b(?:refractors?|refr?|refrac)\b/);
+      if([x,prism,lava,wave,speckle].filter(Boolean).length>1||has(/\b(?:mini|diamonds?|negative|sepia|vintage|clear|mirror|camo|frozen|glitter|crystal|atomic|shimmer|ghosts?|mummies|cats?|bats?|snow|independence|memorial|mothers?|metallic|wood|platinum|relics?)\b/))return 0;
+      let product="2024 Topps Chrome Update";
+      let number=choices[0];
+      function select(finish){
+        if(!finish)return 0;
+        const found=cards.filter(c=>c.product===product&&c.cardNumber===number&&c.cardSet===finish&&(!run||+c.copies===run)&&!c.isCustom);
+        return found.length===1?found[0].id:0;
+      }
+      if(has(/\bsilver\b/)&&!pack&&!retro&&!has(/\brainbow\b/))return 0;
+      const named=color.charAt(0).toUpperCase()+color.slice(1);
+      if(number){
+        if(colors.length>1||x||lava||prism||foil||jack||has(/\b(?:rainbow|crackle|holiday|halloween)\b/))return 0;
+        if(number==="RA-TB"){
+          if((!chrome&&code!=="ratb")||(speckle&&color!=="purple"))return 0;
+          if(!wave&&!ref&&!speckle&&["blue","orange","red","gold"].includes(color))return 0;
+          if(color==="teal"&&run!==199)return 0;
+          if(!color)return run===499&&!wave?select("Autographs Refractors"):0;
+          const effect=speckle?" Speckle":wave||color==="teal"?" "+(color==="blue"?"RayWave":"Wave"):"";
+          return select("Autographs "+(color==="teal"?"Aqua":named)+effect+" Refractors");
+        }
+        if(wave||speckle)return 0;
+        if(japan){
+          if(chrome||update||!has(/#\s*62\b/)||ref||has(/\b(?:parallel|border|blossoms?|cherry)\b/))return 0;
+          product="2024 Topps Japan Edition";
+          return select(named||"Base");
+        }
+        if(retro||pack){
+          product="2024 Topps Update";
+          const isPack=number==="T89CU-91";
+          if(!isPack&&(ref||chrome))return 0;
+          return select("1989 Topps Baseball 35th Anniversary"+(isPack?" Chrome":"")+(color?" "+named+(isPack?" Refractors":""):""));
+        }
+        if(!chrome&&!update&&!code)return 0;
+        const insert={"RR-23":"Radiating Rookies Variations","CAERU-9":"Chrome All-Etch Rookie Rush","SSC-19":"Stratospheric Stars","LGC-57":"Let's Go!","YQ-72":"Youthquake"}[number];
+        return select(insert+(named?" "+named+" Refractors":run===99?" Green Refractors":""));
+      }
+      // Reject foreign numbers even when the title also says "Rookie Debut".
+      if(code&&!/^(?:uscs?(?:144|150)|(?:us|su)(?:144|150)|usc?(?:124|174))$/.test(code))return 0;
+      const bare=s.replace(/\b\d+\s*\/\s*\d+\b/g," ").replace(/\/\s*\d+/g," ").match(/\b(?:124|174|144|150)\b/g)||[];
+      const nums=new Set(bare);
+      if(code)nums.add(code.slice(-3));
+      if(nums.size>1)return 0;
+      const n=[...nums][0];
+      if(!code&&!update&&!debut&&!sapphire&&!speckle)return 0;
+      if(!n&&!debut&&!(speckle&&run&&chrome&&update))return 0;
+      if(debut&&(n==="144"||n==="174"))return 0;
+      if(sapphire){
+        if(n&&!["144","150"].includes(n)||code&&!code.startsWith("uscs")||colors.length>1||x||wave||prism||lava||foil||speckle)return 0;
+        product+=" Sapphire Edition";
+        number="USCS"+(n||"150");
+        return select(!color||color==="blue"?"Base":named+" Sapphire Refractor");
+      }
+      if(chrome||code.startsWith("usc")||x){
+        if(n&&!["124","174"].includes(n)||foil||jack||has(/\b(?:holiday|rainbow|crackle)\b/))return 0;
+        number="USC"+(n||(debut?"124":"174"));
+        if(lava)return (run===299||colors.length)&&colors.every(c=>c==="magenta"||c==="purple")?select("Magenta / Purple Lava Lamp Refractors"):0;
+        if(colors.length>1||color&&(x||prism))return 0;
+        if(speckle)return number==="USC174"&&color?select("Image Variations "+named+" Speckle Refractors"):0;
+        if(wave)return has(/\bray\s*waves?\b/)?select((named?named+" ":"")+"RayWave Refractors"):0;
+        if(color)return ref?select(named+" Refractors"):0;
+        return select(x?"X-Fractors":prism?"Prism Refractors":ref?"Refractors":"Base");
+      }
+      if(n&&!["144","150"].includes(n)||wave||lava||prism||ref||has(/\bvariations?\b/))return 0;
+      product="2024 Topps Update";
+      number="US"+(n||"150");
+      const orangeBlack=colors.length===2&&colors.includes("black")&&colors.includes("orange");
+      if(jack)return !color||orangeBlack?select("Holiday Jack O'Lanterns"):0;
+      if(has(/\bwitch(?:es)? hats?\b/))return !color?select("Holiday Witches Hats"):0;
+      if(has(/\b(?:holl?iday|halloween)\b/)||orangeBlack)return !color||orangeBlack?select("Holiday"):0;
+      if(has(/\bfathers? day\b/))return !color||color==="blue"?select("Father's Day Powder Blue"):0;
+      if(colors.length===2&&has(/\baqua blue\b/) && has(/\bfanatics\b/))return select("Aqua");
+      if(colors.length>1||speckle&&!(run===799&&color==="purple"))return 0;
+      if(has(/\brainbow\b/))return select((named?named+" ":"")+"Rainbow Foil");
+      if(has(/\b(?:crackle|ice)\b/)||foil&&["orange","red","green"].includes(color))return select(named+" Crackle Foilboard");
+      if(foil&&["purple","blue"].includes(color)||color==="purple"&&run===799||color==="blue"&&run===999)return select(named+" Holofoil");
+      if(foil||has(/\b(?:silver|holo|parallel)\b/)&&!color)return 0;
+      if(color==="blue")return has(/\b(?:royal|border)\b/)?select("Royal Blue"):0;
+      if(color&&!["yellow","gold","black","aqua"].includes(color))return 0;
+      return select(named||"Base");
     }
-    // The player's surname is not evidence for a Black parallel.
-    var marker = /^(?:gold|silver|black|white|red|blue|green|purple|orange|pink|aqua|yellow|magenta|cyan|teal|bronze|platinum|rose|carolina|holo|foil|foilboard|rainbow|sandglitter|diamante|crackle|wood|canvas|camo|refractor|xfractor|prism|prizm|mojo|raywave|wave|lavalamp|minidiamond|speckle|shimmer|sparkle|negative|sepia|variation|mirror|auto|swatch|plate|printing|superfractor|foilfractor|frozenfractor|sapphire|chrome|proof|crystal|laser|diecut|image|independence|vintage|stock|border|zebra|tiger|nebula|cosmic|atomic|golden|blackout|holographic|logo|cherry|blossom|sunburst|halloween|holiday|fractal|galactic|cubic|groove|impact|glitter|clear|glossy|acetate|satin|cracked|ice|anniversary|camouflage|embers|members|vintage|tinsel|confetti|stars|relic|printingplate|imagevariation|vapor|ghosts|cats|witches|bats|mummies|pulsar|pumpkin|hyper|logofractor|skeleton|hologram|spider|bunny|flowers)$/;
-    var noise = /^(?:base|rc|rookie|rookies|card|cards|prospect|prospects|draft|pick|picks|brewers|milwaukee|mlb|baseball|topps|panini|leaf|series|1st|first|edition|the|of|and|sp|ssp|sn|nm|mint|psa|bgs|sgc|free|shipping|delivery|numbered)$/;
-    var ranked = pool.map(function(entry){
-      var c=entry.card, rest=(" "+raw+" ").replace(" "+entry.product+" "," ").trim();
-      var n=words(c.cardNumber); if(n) rest=(" "+rest+" ").replace(" "+n+" "," ").trim();
-      if (c.product==="2024 Panini National Treasures") rest=rest.replace(/\btriple\b/g,"trio");
-      var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base"), variantWords=new Set(variant.split(" "));
-      if (c.product==="2024 Topps Update" && c.cardNumber==="89US-11" && (titleWords.has("1989") || cardNo==="89us11")) {
-        titleWords.add("35th"); titleWords.add("anniversary");
+
+    // Seller vocabulary is release-specific. Check the product, number, finish,
+    // autograph status and stated print run together, including on yearless pastes.
+    function tylerOther(t, p, cards, original) {
+      const raw = String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/_/g," ").toLowerCase();
+      if (!/\btyler\s+black\b/.test(raw) || p.conflictingYears) return 0;
+      const prior = original && original.score >= 90 && !original.variantMismatch ? +original.card.id : 0;
+      const cleaned = raw.replace(/\b(?:sgc|psa|bgs|cgc)\s*\d+(?:\.\d+)?\s*\/\s*10\b/g," ");
+      const year = +(p.year || (cleaned.match(/\b(202\d)\b/) || [])[1] || 0);
+      if (year && (year < 2024 || year > 2026)) return 0;
+      if (/\b(?:lots?|bundle|reprints?|replicas?|facsimile|custom|digital|unsigned|non[ -]?auto|aftermarket|pick your|you pick|choose your|set builder|break spots?|pair|multi[ -]?card|printing plates?|proofs?|buyback|repack|boxes|packs?|autopen)\b|\b(?:\d+\s*x|x\s*\d+|[2-9]\d*\s*cards)\b/.test(raw)) return 0;
+      // Do not treat grading labels, multiple releases, or multiple printed
+      // numbers as one finish. Some sellers append a one-digit inventory tag.
+      const releases = new Set(cleaned.replace(/\b(?:cgc|bgs)\s+pristine\s+10\b/g," ").match(/\b(?:bowman|donruss|crusade|trinity|flawless|impeccable|national treasures?|prospects? edition|select|three (?:&|and) two|pulse|stadium|archives?|cosmic|gilded|her+itage|inception|transcendent|triple threads|pristine|tier one|update)\b/g) || []);
+      const explicitNumbers = new Set(Array.from(cleaned.matchAll(/#\s*(\d{2,3})\b(?!\s*\/)/g),m=>m[1]));
+      if (releases.size>1 || explicitNumbers.size>1 || /\b(?:in[ -]person|ttm|autopen)\b/.test(raw)) return prior ? -1 : 0;
+      if (p.serial && p.printRun && (+p.serial<1 || +p.serial>+p.printRun) && raw===cleaned) return 0;
+      if ((year===2024 && /\bheritage\b/.test(raw) && /\b(?:error|misprint)\b/.test(raw)) || (year===2026 && /\+\s*extra\b/.test(raw))) return prior ? -1 : 0;
+      if (/\b(?:premium base|series [12]|series one|series two)\b|\b(?:top 100|btp[- ]?35)\b.*\binternational impact\b|(?:[+&]|\band\b)\s*(?:base|optic|international|[0-9]+ cards?)\b|\(\s*[2-9]\d*\s*\)/.test(raw)) return 0;
+      const runs = Array.from(cleaned.matchAll(/(\d*)\/\s*(\d+)\b/g));
+      if (runs.some(m=>m[1] && (+m[1] < 1 || +m[1] > +m[2])) || new Set(runs.map(m=>+m[2])).size>1 || (p.conflictingRuns && raw===cleaned)) return 0;
+      const run = runs.length ? +runs[0][2] : +p.printRun || 0;
+      const text = cleaned.replace(/\bjersey\s*#\s*match\b/g," ").replace(/\btyler\s+black\b/g," ").replace(/\d*\/\s*\d+\b/g," ")
+        .replace(/\bbowman['’]?s\b/g,"bowman").replace(/\b(?:autograph(?:s|ed)?|autos?|au|signatures?|signed)\b/g,"auto")
+        .replace(/\b(?:refractors?|refr?|refrac)\b/g,"refractor").replace(/\bgren\b/g,"green")
+        .replace(/\b(holo|rainbow|diamante|crackle|silver|gold|blue|red|green|orange|yellow|purple|pink|aqua|black)foil/g,"$1 foil")
+        .replace(/\bdiamonte\b/g,"diamante").replace(/\bb\s*[&/]\s*w\b/g,"black white").replace(/\bherritage\b/g,"heritage")
+        .replace(/\bmini[ -]?diamonds?\b/g,"minidiamond").replace(/\bray[ -]?wave\b/g,"raywave")
+        .replace(/\bvelo\b/g,"velocity").replace(/\bprizms?\b/g,"prizm").replace(/\bfoil[ -]?board\b/g,"foil")
+        .replace(/\b(?:x[ -]?fractors?)\b/g,"xfractor").replace(/\bsuper[ -]?fractors?\b/g,"superfractor")
+        .replace(/[^a-z0-9]+/g," ").trim();
+      const has = phrase=>(" "+text+" ").includes(" "+phrase+" ");
+      const isAuto = has("auto");
+      const printed = String(p.cardNo || "").replace(/[^a-z0-9]/gi,"").toUpperCase();
+      const markers = text.match(/\b(?:black|white|blue|aqua|yellow|lime|teal|green|orange|purple|pink|red|gold|silver|bronze|ruby|emerald|platinum|fuchsia|magenta|chrome|sapphire|holo|foil|prizm|ice|fire|liberty|laser|lazer|velocity|mojo|wave|raywave|lava|mini|minidiamond|nucleus|diamond|equinox|shimmer|refractor|superfractor|xfractor|foilfractor|variation|parallel|rainbow|wood|logo|crackle|diamante|sandglitter|pulsar|mirror|golden|camo|border|pearl|vinyl|pandora|finite|swatch|relic|patch|jersey|sepia|stock|starfractor|sparkle|pattern|members|issue|swap|flip|tiger|rookie debut|plate|canvas|holiday|halloween|misprint|error|memorabilia|vintage|sp|ssp)\b/g) || [];
+      function pick(id, allowed, specialRun, override) {
+        if (!id || (prior && !override) || prior===id) return 0;
+        const card = cards.find(c=>+c.id===id);
+        if (!card || (year && +card.product.slice(0,4)!==year) || (run && run !== +(card.copies || specialRun))) return 0;
+        if (isAuto && !/autograph|signature/i.test(card.cardSet)) return 0;
+        const number = card.cardNumber.replace(/[^a-z0-9]/gi,"").toUpperCase();
+        // Shorthand insert numbers, graded dual scores and inventory codes.
+        const alternate = (number==="BTP35" && printed==="35") || (number==="II25" && printed==="25") ||
+          (number==="US138" && printed==="138") || (id===1217 && printed==="578C") ||
+          (id===933 && has("dual grade") && /card \d+ auto \d+/.test(text)) ||
+          (id===1267 && /#\d+\s+prospect\b/.test(raw)) ||
+          ((id===1284||id===1206) && /^\d{3,4}S$/.test(printed));
+        if (printed && number!==printed && !alternate) return 0;
+        const vocabulary = (allowed || "").split(" ");
+        if (markers.some(word=>!vocabulary.includes(word))) return 0;
+        return id;
       }
-      if ((c.product==="2022 Bowman Chrome" && c.cardNumber==="BI-21" ||
-           c.product==="2024 Bowman" && c.cardNumber==="BTP-35") && !run && !isProof) {
-        titleWords.add("bowman");
-        if (c.cardNumber==="BTP-35" && cardNo==="btp35") { titleWords.add("scouts"); titleWords.add("top"); }
-        if (c.cardNumber==="BI-21" && cardNo==="bi21") titleWords.add("invicta");
-        if (!c.copies) titleWords.delete("refractor");
+      if (year===2026 || (!year && /\bus ?138\b/.test(text))) {
+        if (!has("update") && !/\bus ?138\b/.test(text) && !(has("topps") && has("diamante"))) return 0;
+        if (/\bus(?:c|cs)? ?(?!138\b)\d+\b|\b(?:now|chrome|sapphire)\b/.test(text)) return 0;
+        if (has("diamante")) {
+          const color = ["orange","green","gold","black","red","pink"].find(has);
+          return pick(({orange:2034,green:2020,gold:2028,black:2038,red:2042,pink:2009})[color] || 2008,
+            "diamante foil parallel "+(color || "silver"));
+        }
+        if (has("gold") && (run===2026 || has("border"))) return pick(2013,"gold border parallel");
+        if (has("wood") && run===25) return pick(2029,"wood variation parallel");
+        if (has("black") && run===75) return pick(2023,"black border parallel");
+        if (has("75th anniversary") || (run===75 && (has("topps 75") || has("75th")))) return pick(2022,"parallel");
+        if (has("topps logo") && has("foil")) return pick(2010,"logo foil parallel pattern");
+        if (has("crackle") && (has("silver") || has("foil"))) return pick(2012,"silver crackle foil parallel");
+        if (has("aqua") && has("holo")) return pick(2007,"aqua holo foil parallel");
+        if (has("cherry blossom") && run===99) return pick(2011,"foil parallel");
+        if ((printed==="138" || printed==="US138") && has("update") && !/\b(?:75th|anniversary|insert|variety)\b/.test(text)) return pick(2001);
+        return 0;
       }
-      if (c.product==="2021 Bowman Draft" && c.cardNumber==="CDA-TB" && titleWords.has("auto") &&
-          titleWords.has("wave") && run && run!=="1" && variantWords.has("refractor")) {
-        titleWords.add("chrome"); titleWords.add("refractor");
+      if (/\b(?:update|us(?:c|cs)? ?\d+|japan|89us|t?89cu)\b/.test(text)) return 0;
+      if (year===2025 || (!year && /\b(?:pristine|prestine|crusade|tier one)\b/.test(text))) {
+        if (has("bowman") && isAuto && has("gold") && run===50 && (has("veterans") || has("prv tb"))) return pick(1395,"gold border");
+        if (has("donruss") && isAuto && (has("sg tbk") || has("auto series"))) {
+          if (has("purple") && run===25) return pick(1410,"purple holo");
+          if (has("red") && has("laser") && run===30) return pick(1414,"red laser");
+        }
+        if (has("crusade") && /\bjuggernau?g?h?ts?\b/.test(text) && has("green") && run===5) return pick(1420,"green refractor");
+        if (/\b(?:pristine|prestine|prist)\b/.test(text) && (isAuto || has("pa tb"))) {
+          const colors = {blue:1425,gold:1426,green:1427,orange:1428,pink:1429,purple:1431,red:1432};
+          const color = Object.keys(colors).find(has);
+          if (color) return pick(colors[color],color+" pulsar refractor parallel",0,prior===1423);
+          if (run===75) return pick(1425,"pulsar refractor");
+          if (!has("primaries")) return pick(1423);
+        }
+        if ((has("tier one") || has("tier 1")) && isAuto) {
+          if (has("top shelf") || has("tss tb")) {
+            if (run===49 && has("gold")) return pick(1439,"gold foil");
+            if (run===25 && has("blue")) return pick(1440,"blue foil");
+            if (run===15 && has("red")) return pick(1444,"red foil",15);
+          } else if (has("breakout") || has("break out") || has("boa tb")) {
+            if (run===49 && has("green")) return pick(1435,"green foil");
+            if (run===10) return pick(1437,"silver holo foil");
+          }
+        }
+        return 0;
       }
-      if (c.product==="2024 Panini National Treasures" && run==="25" && contains(rest,"game gear") &&
-          titleWords.has("swatch") && (titleWords.has("dual") || titleWords.has("trio"))) {
-        titleWords.add("holo"); titleWords.add("silver");
+      if (has("manzardo") && has("schanuel") && isAuto) {
+        if (run===75) return pick(700);
+        if (run===50) return pick(701,"gold refractor sp");
       }
-      if (c.product==="2024 Bowman's Best" && cardNo==="tabms" && (run || /\b(?:gold|red|orange)\b/.test(rest))) {
-        titleWords.add("triple"); titleWords.add("auto");
-        if (variantWords.has("refractor")) titleWords.add("refractor");
-        // Each numbered triple autograph has a unique finish in this set.
-        if (run && pool.length===1) ["gold","red","orange"].forEach(function(w){
-          if(variantWords.has(w)) titleWords.add(w);
-        });
+      if (has("bowman")) {
+        if (has("bowman best") || has("bowman s best")) {
+          if (prior>=649 && prior<=656) return -1;
+          if (has("minidiamond") && run===299) return pick(692,"minidiamond refractor");
+          if (has("wave")) return pick(705,"wave silver refractor chrome");
+          if (has("refractor")) return pick(698,"silver refractor chrome");
+          if (year===2024 && (has("39") || has("chrome"))) return pick(683,"chrome");
+          return 0;
+        }
+        if ((has("top 100") && year===2024) || has("btp 35") || has("btp35")) {
+          if (has("green") && run===99) return pick(652,"chrome green refractor");
+          if (has("minidiamond") && run===150) return pick(653,"chrome minidiamond refractor");
+          return pick(649,"chrome refractor sp");
+        }
+        if (has("international impact") || has("ii 25") || (has("caissie") && (has("international") || has("minidiamond")))) {
+          if (run===150 && has("minidiamond")) return pick(664,"chrome minidiamond refractor");
+          if (run===25) return pick(665,"chrome orange refractor");
+          if (run===1 && has("ii 25")) return pick(666,"chrome superfractor");
+          return pick(663,"chrome");
+        }
+        if (has("chrome") && !has("draft") && (has("63") || (year===2024 && has("sapphire")))) {
+          if (has("sapphire")) {
+            if (has("orange") && run===25) return pick(679,"chrome sapphire orange refractor");
+            if (has("blue")) return pick(675,"chrome sapphire blue crackle parallel");
+          }
+          if (has("pink") && run===299) return pick(660,"chrome fuchsia pink refractor");
+          if (has("yellow") && run===75) return pick(674,"chrome yellow refractor");
+          if (has("raywave") && run===100) return pick(673,"chrome raywave refractor");
+          if (year===2024 && has("63")) return pick(657,"chrome");
+        }
+        return 0;
       }
-      if (c.product==="2024 Topps Heritage" && run==="75" && titleWords.has("chrome")) titleWords.delete("border");
-      // The Metal Draft base autograph checklist labels only the finish.
-      var metalAuto=c.product==="2021 Leaf Metal Draft" && c.cardNumber==="BA-TB1" && !isProof;
-      if (metalAuto && titleWords.has("crystal")) titleWords.delete("auto");
-      if(entry.product==="topps pristine" && titleWords.has("auto")) titleWords.add("pristine");
-      var stated=Array.from(titleWords).filter(function(w){
-        return marker.test(w) || w==="lava" || (c.product==="2021 Bowman Draft" && w==="asia") ||
-          (c.product==="2024 Pulse (unlicensed)" && /^(?:emerald|ruby)$/.test(w)) || (c.product==="2024 Panini National Treasures" && /^(?:dual|trio)$/.test(w));
+      if (has("nashville sounds") && year===2024) return pick(707);
+      if (has("donruss") || (has("optic") && /\brated prospects?\b/.test(text))) {
+        const optic = has("optic");
+        if (optic && !isAuto) {
+          if (has("velocity") && has("blue")) return pick(731,"blue velocity prizm parallel",0,prior===719);
+          if (has("velocity") && has("orange")) return pick(742,"orange velocity prizm parallel",0,prior===741);
+          if (has("holo")) return pick(738,"holo prizm parallel",0,prior===723);
+          if (has("lime") && run===149) return pick(739,"lime green prizm parallel");
+          if (has("orange") && run===199) return pick(741,"orange chrome prizm parallel");
+          if (has("purple") && run===49) return pick(744,"purple prizm parallel");
+          if (year===2024) return pick(727);
+        }
+        if (optic && isAuto && year===2024) return pick(711);
+        if (has("black pandora")) return pick(729,"black pandora prizm ssp");
+        if (has("liberty")) return pick(725,"liberty holo foil border parallel sp");
+        if (has("on fire") && run===75) return pick(726,"fire foil");
+        if (has("red") && has("blue")) return pick(757,"red blue foil");
+        if (has("red") && run===275) return pick(756,"red holo foil");
+        if (has("purple") && run===99) return pick(754,"purple foil");
+        if (has("teal") && run===25) return pick(759,"teal holo foil");
+        return 0;
+      }
+      if (has("leaf") && has("trinity") && run===49) {
+        if (has("bronze") && has("187")) return pick(761,"bronze");
+        if (has("steel") && has("purple") && has("lava")) return pick(809,"purple lava foil");
+      }
+      if (has("flawless") && has("ppa tb")) {
+        if (run===5) return pick(859,"emerald patch");
+        if (run===20 && (has("red") || has("ruby"))) return pick(862,"red ruby patch");
+      }
+      if (has("impeccable") && (has("elegance") || has("epj tb")) && isAuto && run===99) return pick(864,"jersey patch");
+      if (/\bnational treasures?\b/.test(text)) {
+        if (has("dual") || has("2 patch") || has("gsd tb")) {
+          if (run===99) return pick(875,"patch jersey swatch");
+          if (run===10) return pick(878,"patch jersey swatch gold holo");
+          if (run===25 && has("holo")) return pick(880,"patch jersey swatch silver holo");
+        }
+        if (has("trio") && run===99 && has("game gear")) return pick(882,"patch jersey swatch");
+        if (has("red") && run===75 && has("86")) return pick(900,"red");
+        if (has("treasured threads") && run===5) return pick(902,"emerald");
+        return 0;
+      }
+      if (has("panini") && /\bprospects? (?:ticket )?ed(?:ition)?\b/.test(text)) {
+        if (isAuto) {
+          if (has("blue") && run===75) return pick(914,"blue prizm wave holo");
+          if (has("gold") && run===5) return pick(933,"gold pandora holo");
+          if (has("purple") && run===125) return pick(940,"purple prizm holo");
+          return 0;
+        }
+        if (has("blue") && run===199) return pick(910,"blue foil");
+        if (has("red") && run===299) return pick(941,"red foil");
+        if (has("red") && run===199) return pick(942,"red prizm holo");
+        if (has("teal") && run===49) return pick(949,"teal foil");
+        return 0;
+      }
+      if (has("panini") && has("select") && /\bdiamond leve[lr]\b/.test(text)) {
+        if (has("mojo") && run===3) return pick(960,"diamond mojo black prizm");
+        if (has("tiger")) return pick(966,"diamond tiger prizm ssp");
+        if (has("81")) return pick(952,"diamond sp");
+      }
+      if ((has("three two") || has("three and two")) && isAuto && has("jersey") && run===49) return pick(981,"jersey holo silver");
+      if (has("pulse") && isAuto && has("red") && run===99) return pick(989,"red");
+      if (has("stadium") || has("sc chrome")) {
+        if (has("chrome") && isAuto && has("red") && run===50) return pick(1007,"chrome red refractor");
+        if (has("first day issue") && run===10) return pick(1016,"issue",10);
+        if (has("chrome") && has("green") && has("refractor")) return pick(1010,"chrome green refractor");
+        if (has("refractor")) return pick(1014,"chrome refractor");
+        if (has("chrome")) return pick(1004,"chrome variation");
+        if (has("red")) return pick(1025,"red foil parallel sp");
+        if (has("pink")) return pick(1022,"pink foil parallel");
+        if (year===2024 && has("stadium club")) return pick(1000);
+        return 0;
+      }
+      if (/\barchives?\b/.test(text) || (has("topps") && year===2024 && printed==="290")) {
+        if (has("endcap") && has("foil")) return pick(1029,"foil");
+        if (has("black") && (has("border") || has("foil"))) return pick(1030,"black border foil parallel");
+        if (has("pink")) return pick(1035,"pink foil parallel");
+        if (has("purple")) return pick(1040,"purple foil parallel");
+        if (has("yellow")) return pick(1043,"yellow foil parallel");
+        if (has("290")) return pick(1027);
+        return 0;
+      }
+      if (has("chrome") && (has("cosmic") || (has("topps") && year===2024 && printed==="157"))) {
+        if (run===199) return pick(1045,"chrome aqua equinox shimmer refractor");
+        if (run===50 && has("gold")) return pick(1048,"chrome gold laser refractor");
+        if (has("nucleus")) return pick(1050,"chrome nucleus silver refractor");
+        if (has("refractor") && has("157")) return pick(1055,"chrome refractor");
+        if (has("157")) return pick(1044,"chrome");
+        return 0;
+      }
+      if (has("gilded")) {
+        if (run===199 && isAuto) return pick(1207,"chrome gold refractor");
+        if (run===99 && has("gold")) return pick(1206,"chrome gold refractor");
+        if (run===25 && has("raywave")) return pick(1212,"chrome gold raywave refractor");
+        if (run===75 && has("wave")) return pick(1213,"chrome gold wave refractor sp");
+        return 0;
+      }
+      if (has("heritage") && (year===2024 || has("578"))) {
+        if (has("color swap")) return pick(1216,"swap variation sp");
+        if ((has("image") || has("photo")) && has("variation")) return pick(1217,"variation sp");
+        if (has("aqua") && has("border")) return pick(1218,"aqua border parallel");
+        if (has("black") && has("white")) return pick(1219,"black white parallel sp",0,prior===1215);
+        if (run===699 && (has("chrome") || has("refractor"))) return pick(1221,"chrome refractor");
+        if (run===225 && has("silver")) return pick(1225,"chrome silver refractor");
+        if (run===1 && has("superfractor")) return pick(1226,"chrome superfractor");
+        if (has("mini")) return pick(1230,"mini parallel sp");
+        if (has("578")) return pick(1215);
+        return 0;
+      }
+      if (has("inception") && year===2024 && text.split("inception").length===2) {
+        if (run===199 && has("yellow")) return pick(1258,"yellow");
+        return pick(1232);
+      }
+      if (has("topps now") && year===2024 && (has("138") || has("1st hit"))) return pick(1267,"stock",1838);
+      if (has("transcendent") && has("62") && has("icons")) return pick(1273,"chrome");
+      if (has("triple threads") && run===199 && has("orange")) return pick(1284,"orange");
+      return 0;
+    }
+
+    function originalTylerEbay(p, cards) {
+      var title = String(p.rawSet || "");
+      if (!/\btyler\s+black\b/i.test(title) || !p.year) return null;
+      delete p.matchReview;
+      delete p.matchOptions;
+      function review(reason){p.matchReview=reason;return null;}
+      if (/\b(?:lots?|bundle|reprint|replica|facsimile|custom|digital|pick your|you pick|choose your|set builder|break spots?)\b/i.test(title)) return review("Check listing type");
+      if (/\b(?:\d+\s*cards\b|\d+\s*x\b|x\d+|multi[\s-]*card|pair|duo|rookie\s*(?:&|and|\+)\s*rookie debut)\b/i.test(title.replace(/\b20\d\d\b/g,"").replace(/\b(?:1|one)\s+card\b|\bx[\s-]*fractors?\b/ig," "))) return review("Check listing quantity");
+      if (p.conflictingYears) return review("Multiple years");
+      if (p.conflictingRuns) return review("Multiple serial numbers");
+      var numbers = new Set((title.match(/\b(?:US(?:CS?)?[ _‐‑‒–—-]*\d{2,3}[a-z]?|BDC?[ _-]*200|89US[ _-]*11|TA-BMS|GSD-TB|CDA-TB)\b/ig)||[]).map(number));
+      if(numbers.size>1)return review("Multiple card numbers");
+      var debut=/\b(?:rookie|mlb|rc)\s+debut\b/i.test(title) ||
+        (p.year==="2024" && /\bupdate\b/i.test(title) && /\bdebut\b/i.test(title) && !/\bpro\s+debut\b/i.test(title));
+      var printed=number(p.cardNo||p.cardNoClean);
+      if(debut && p.year==="2024" && /^(?:us144|usc174|uscs144)$/.test(printed))return review("Debut conflicts with the card number");
+      if (p.serial && p.printRun && (+p.serial<1 || +p.serial>+p.printRun)) return review("Check serial number");
+      var plate=window.CollectionScanner.plateMatch(p,cards,HIDDEN_DUPES);
+      if(plate!==undefined) {
+        if(plate && !window.CardCatalog.isChecklistCard(plate.card))return review("Verify the plate catalogue entry");
+        return plate;
+      }
+      function words(value) {
+        return String(value || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/\(not_on_tcdb\)/g,"")
+          .replace(/\b(holo|rainbow|diamante|crackle|silver|gold|blue|red|green|orange|yellow|purple|pink|aqua|black)[ -]?foil(s)?\b/g,"$1 foil")
+          .replace(/\b(?:holographic|holo)[\s-]*foil\b/g,"holo foil").replace(/\bsand[\s-]*glitter\b/g,"sandglitter")
+          .replace(/\b(?:super[\s-]*fractors?)\b/g,"superfractor").replace(/\bfoil[\s-]*fractors?\b/g,"foilfractor")
+          .replace(/\bfrozen[\s-]*fractors?\b/g,"frozenfractor").replace(/\bdie[\s-]*cut\b/g,"diecut")
+          .replace(/\bgolden mirror(?: image)?(?: variation)?\b/g,"golden mirror")
+          .replace(/\bbowman['’]s\b/g,"bowmans").replace(/\btopps tier\s*1\b/g,"topps tier one")
+          .replace(/\bcosmic chrome\b/g,"chrome cosmic").replace(/\bbowman chrome draft\b/g,"bowman draft chrome")
+          .replace(/\bbowman draft chrome sapphire\b/g,"bowman draft sapphire").replace(/\bsapphire edition\b/g,"sapphire")
+          .replace(/\b(prizm|crystal)s\b/g,"$1")
+          .replace(/\bray[\s-]*wave\b/g,"raywave").replace(/\bx[\s-]*fractors?\b/g,"xfractor")
+          .replace(/\blava[\s-]*lamp\b/g,"lavalamp").replace(/\bmini[\s-]*diamonds?\b/g,"minidiamond")
+          .replace(/\b(?:autograph(?:s|ed)?|autos?|au|signatures?|signed)\b/g,"auto")
+          .replace(/\b(?:refractors?|refr?|refrac)\b/g,"refractor").replace(/\bvariations\b/g,"variation")
+          .replace(/\bplates\b/g,"plate").replace(/\b(?:patch(?:es)?|jerseys?|relics?|swatches?|threads?)\b/g,"swatch")
+          .replace(/[^a-z0-9]+/g," ").trim().replace(/\s+/g," ");
+      }
+      function number(value){return String(value || "").toLowerCase().replace(/[^a-z0-9]/g,"");}
+      function contains(hay,needle){return !!needle && (" "+hay+" ").includes(" "+needle+" ");}
+      var raw = words(title.replace(/\btyler\s+black\b/ig," ").replace(/(?:#\s*)?\b\d+\s*\/\s*\d+\b|#?\s*\/\s*\d+\b/g," "));
+      if(p.year==="2024" && contains(raw,"stadium club")){
+        raw=raw.replace(/\bmember only\b/g,"members only");
+        if(!contains(raw,"gold"))raw=raw.replace(/\brainbow foil(?: board)?\b/g,"rainbow foilboard");
+      }
+      if(p.year==="2021" && printed==="bdc200" && contains(raw,"bowman draft") && contains(raw,"refractor") &&
+          !/\b(?:sapphire|paper|edition|chrome)\b/.test(raw))raw+=" chrome";
+      if(p.year==="2024" && /\btopps update(?: series)? chrome\b/.test(raw) && !/^t?89cu91$/.test(printed))
+        raw=raw.replace(/\btopps update(?: series)? chrome\b/,"topps chrome update");
+      if(p.year==="2024" && contains(raw,"topps chrome update") && !contains(raw,"sapphire"))
+        raw=raw.replace(/\blava\b/g,"lavalamp");
+      if(p.year==="2024" && (contains(raw,"topps update") || /^(?:us144|us150)$/.test(printed))) {
+        raw=raw.replace(/\bcrackle foil(?: board)?\b/g,"crackle foilboard")
+          .replace(/\bjack o ?lanterns?\b/g,"holiday jack o lanterns");
+      }
+      if(p.year==="2024" && contains(raw,"topps archives"))raw=raw.replace(/\bfoil(?: board)?\b/g,"foilboard");
+      if(p.year==="2022" && contains(raw,"bowman platinum"))raw=raw.replace(/\bice foil(?: board)?\b/g,"ice foilboard");
+      // Keep release-specific synonyms local. A Prizm in another set is not a Holo.
+      raw=raw.replace(/\bcarolina mudcats\b/g," ").replace(/\bbowman baseball draft\b/g,"bowman draft")
+        .replace(/\btopps 20[12]\d update\b/g,"topps update");
+      if(p.year==="2022" && printed==="136")raw=raw.replace(/\btopps heritage (?:minors|milb)\b/,"topps heritage minor league");
+      if(p.year==="2021" && contains(raw,"bowman draft") && contains(raw,"asia") && (printed==="bdc200" || !printed && contains(raw,"chrome")))
+        raw=raw.replace(/\bmojo\b/g," ").replace(/\basia\b/g,"chrome asia refractor").replace(/\s+/g," ").trim();
+      // The Invicta and Scouts base inserts are often advertised as refractors.
+      // Preserve every colour, pattern and serial for parallel matching.
+      if(p.year==="2022" && contains(raw,"bowman") && contains(raw,"invicta") && (!printed || printed==="bi21")) {
+        raw=raw.replace(/\bbowman draft chrome\b/g,"bowman chrome");
+        if(!printed)printed="bi21";
+      }
+      if(p.year==="2024" && (printed==="btp35" || /\bscouts? (?:s )?top 100\b/.test(raw)))
+        raw=raw.replace(/\bbowman chrome\b/g,"bowman");
+      if (p.year==="2024" && contains(raw,"prospect edition")) raw=raw.replace(/\bprizm\b/g,"holo");
+      if (p.year==="2024" && contains(raw,"topps update")) raw=raw.replace(/\bghosts?(?: foil)?\b/g,"holiday ghosts");
+      if (p.year==="2026" && (printed==="us138" || contains(raw,"topps update")))
+        raw=raw.replace(/\bgold mirror\b/g,"golden mirror").replace(/\bsandglitter foil\b/g,"sandglitter").replace(/\bsilver crackle foil(?:board)?\b/g,"silver crackle");
+      if (/\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title) && !/\b(?:artist|press|photographer['’]?s) proof\b/i.test(title) && !/\b(?:unsigned|signed|auto|autographed|autograph)\b/i.test(title))return review("Verify proof signature and finish");
+      var isProof = /\b(?:pre[\s-]*production|proof|prototype)\b/i.test(title.replace(/\b(?:artist|press|photographer['’]?s) proof\b/ig,""));
+      if (!isProof && /\b(?:(?:non|no|without|ip|in person|hand|aftermarket) ?auto|unsigned|ttm auto|through the mail)\b/.test(raw))
+        return review("Check signature type");
+      var explicitOne=/\b(?:superfractor|foilfractor|printing plate)\b/.test(raw);
+      if(explicitOne && p.printRun && +p.printRun!==1) return review("Conflicting print run");
+      var cardNo = printed, run = String(p.printRun || (explicitOne?"1":""));
+      // The matching insert number identifies the 1989 Silver Pack design.
+      // “Silver Pack” describes the pack, not a parallel colour.
+      if (p.year==="2024" && /^t?89cu91$/.test(cardNo) && !isProof &&
+          contains(raw,"topps") && contains(raw,"update") && (contains(raw,"silver pack") || contains(raw,"mojo")) &&
+          !/\b(?:sapphire|bowman|archives|heritage|cosmic|finest|stadium|gilded|inception|platinum)\b/.test(raw)) {
+        cardNo="t89cu91";
+        raw=raw.replace(/\btopps chrome update\b/,"topps update chrome").replace(/\bsilver pack\b/g,"chrome")
+          .replace(/\bmojo\b/g,"chrome")+" 1989 35th anniversary";
+        if(run && run!=="1" || /\b(?:blue|green|gold|red|orange|purple)\b/.test(raw))raw+=" refractor";
+      }
+      // A stated debut can identify the number. Missing "debut" cannot.
+      if (!cardNo && debut && p.year==="2024" && !/\b(?:sapphire|auto|swatch)\b/.test(raw)) {
+        if(contains(raw,"topps chrome update")) cardNo="usc124";
+        else if(contains(raw,"topps update") && !contains(raw,"chrome")) cardNo="us150";
+      }
+      var available = cards.filter(function(c){
+        return !c.archived && !c.isTestCard && !c.checklistAliasOf && !(typeof HIDDEN_DUPES !== "undefined" && HIDDEN_DUPES.has(c.id)) &&
+          cardYear(c) === String(p.year) && (!cardNo || number(c.cardNumber)===cardNo) && !!window.CardCatalog.isProof(c) === isProof &&
+          !window.CollectionScanner.plateInfo(c.cardSet).plate && (!isProof || window.CardCatalog.getInfo(c).verification!=="unverified");
       });
-      var contrad=stated.some(function(w){return !variantWords.has(w);}) ||
-        (metalAuto && /\b(?:unsigned|non auto|no auto|nonauto)\b/.test(rest));
-      if(/\b(?:mini|short print|sp|ssp|image variation|photo variation|variation|parallel|error|negative)\b/.test(rest) && !run && !stated.length && !/\b(?:mini|short print|sp|ssp|variation|negative)\b/.test(variant))contrad=true;
-      if((variant==="base" || !variant) && (/\b(?:sp|ssp|parallel|error|short print|colored|coloured|foil|rainbow)\b/.test(rest) || /\b\w+(?:foil|fractor|glitter)\b/.test(rest)))contrad=true;
-      if(isProof && window.CardCatalog.getInfo(c).signature!== (/\bunsigned\b/i.test(title)?"unsigned":/\b(?:auto|autographed|signed|autograph)\b/i.test(title)?"signed":"unknown"))contrad=true;
-      var required=Array.from(variantWords).filter(function(w){return w && !noise.test(w) && !/^\d+$/.test(w);});
-      var full=!contrad && required.every(function(w){return titleWords.has(w);});
-      if(c.product==="2024 Bowman's Best" && cardNo==="tabms" && !run && !/\b(?:gold|red|orange)\b/.test(rest)) full=false;
-      if(variant==="first card"){
-        full=full&&contains(rest,"first card");
-        if(full)required=["first","card"];
+
+      if (!available.length) {
+        if (isProof) return review("Verify proof finish and signature");
+        if (cardNo && cards.some(c=>number(c.cardNumber)===cardNo && cardYear(c)!==String(p.year)))
+          return review("Year conflicts with #"+(p.cardNo || p.cardNoClean));
+        return null;
       }
-      if((variant==="base" || !variant) && stated.length) full=false;
-      return {card:c,full:full,contrad:contrad,specificity:required.length};
-    });
-    var plausible=ranked.filter(function(r){return !r.contrad;});
-    var full=plausible.filter(function(r){return r.full && (r.specificity || !r.card.copies || run);});
-    if(!run && !isProof && !full.length && cardNo) {
-      // A unique base insert can omit the long subset name in the title.
-      var plain=plausible.filter(function(r){return !r.card.copies;});
-      if(plain.length===1 && !/\b(?:pulsar|parallel|variation|short print|sp|ssp)\b/.test(raw))full=plain;
-    }
-    var selected=null;
-    if(full.length){
-      var specificity=Math.max.apply(null,full.map(function(r){return r.specificity;}));
-      var best=full.filter(function(r){return r.specificity===specificity;});
-      if(best.length===1) selected=best[0];
-    }
-    if(!selected && plausible.length===1 && run && run!=="1" && !isProof && !plausible[0].contrad) {
-      // A serial alone must never promote an unmentioned autograph or image variation.
-      var inferred=words(plausible[0].card.cardSet);
-      if(!["auto","variation","swatch"].some(function(w){return contains(inferred,w)&&!contains(raw,w);}))selected=plausible[0];
-    }
-    if(selected && !isProof && !window.CardCatalog.isChecklistCard(selected.card))return review("Verify the catalogue entry");
-    if(selected && (run==="1" || String(selected.card.copies)==="1" || isProof)) {
-      if(selected.full && selected.specificity>0 && (cardNo || new Set(allForSet.map(function(r){return number(r.card.cardNumber);})).size===1) &&
-        (isProof || explicitOne || run==="1" && /\b(?:black|platinum|magenta|red|gold|white|yellow|blue|purple|green|orange|aqua|rose|holo|foil|rainbow|sapphire|bronz[e]?|vinyl|fractor|superfractor|foilfractor|first card|earth|fire|galaxy|water|sky|ivory|mlb|inception|ruby|wood|holiday|logo)\b/.test(raw)))
+      // A year and a printed US/USC number can identify Update even if the
+      // seller omitted “Topps” or “Update”. Never guess between two products.
+      var updateCode=!isProof && run!=="1" && /^(?:us(?:144|150|138)|usc(?:124|174))$/.test(cardNo) &&
+        new Set(available.map(c=>c.product)).size===1 &&
+        !/\b(?:sapphire|cosmic|bowman|finest|archives|heritage|gilded|stadium|platinum|inception|pristine|leaf|panini|donruss|prizm|pro debut|silver pack|big league|series (?:1|2|one|two))\b/.test(raw);
+      if(contains(raw,"silver pack") && /^usc?\d+$/.test(cardNo))return review("Check the Silver Pack card number");
+      var productRank = available.map(function(c){
+        var product = words(c.product.replace(/^\d{4}\s+/,""));
+        if (product==="pulse unlicensed") product="pulse";
+        var alias="";
+        if(product==="topps chrome update" && /^usc(?:124|174)$/.test(cardNo) && !/\b(?:sapphire|cosmic|bowman|finest|archives|heritage|gilded|stadium|platinum)\b/.test(raw)){
+          if(contains(raw,"topps chrome"))alias="topps chrome";
+          else if(contains(raw,"chrome update"))alias="chrome update";
+        }
+        if(product==="topps update" && /^us(?:144|150|138)$/.test(cardNo) && contains(raw,"update") && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic)\b/.test(raw))alias="update";
+        if(product==="topps update" && contains(raw,"topps") && !/\b(?:chrome|sapphire|archives|heritage|cosmic|bowman|finest|stadium|gilded|inception|platinum)\b/.test(raw) &&
+           (cardNo==="89us11" && (contains(raw,"1989") || contains(raw,"35th anniversary")) || cardNo==="us138" && p.year==="2026" && contains(raw,"sandglitter")))alias="topps";
+        if(!alias && updateCode && product==="topps update" && !contains(raw,"chrome"))alias=product;
+        if(!alias && updateCode && product==="topps chrome update" && !contains(raw,"paper") &&
+            (!contains(raw,"topps update") || contains(raw,"chrome")))alias=contains(raw,"chrome")?"chrome":product;
+        return {card:c,product:contains(raw,product)?product:alias||product,rank:contains(raw,product)?100+product.length:(alias?85:words(p.product)===product?70:0)};
+      });
+      var highest = Math.max.apply(null,productRank.map(function(c){return c.rank;}));
+      if (!highest) {
+        if(run==="1" || isProof)return review("Verify the set and finish");
+        if(!cardNo && contains(raw,"bowman") && contains(raw,"auto")) return review("Autograph set or card # missing");
+        var suggestion=matchEbayByTitleScan(p,available);
+        if(suggestion)p.matchReview="Check the release";
+        return suggestion?Object.assign({},suggestion,{score:80}):null;
+      }
+      var pool = productRank.filter(function(c){return c.rank===highest;});
+      var allForSet=pool.slice();
+      if (run) {
+        var sameRun=pool.filter(function(c){return String(c.card.copies || "")===run;});
+        if (!sameRun.length) return review("No matching print run");
+        pool=sameRun;
+      }
+      // The player's surname is not evidence for a Black parallel.
+      var marker = /^(?:gold|silver|black|white|red|blue|green|purple|orange|pink|aqua|yellow|magenta|cyan|teal|bronze|platinum|rose|carolina|holo|foil|foilboard|rainbow|sandglitter|diamante|crackle|wood|canvas|camo|refractor|xfractor|prism|prizm|mojo|raywave|wave|lavalamp|minidiamond|speckle|shimmer|sparkle|negative|sepia|variation|mirror|auto|swatch|plate|printing|superfractor|foilfractor|frozenfractor|sapphire|chrome|proof|crystal|laser|diecut|image|independence|vintage|stock|border|zebra|tiger|nebula|cosmic|atomic|golden|blackout|holographic|logo|cherry|blossom|sunburst|halloween|holiday|fractal|galactic|cubic|groove|impact|glitter|clear|glossy|acetate|satin|cracked|ice|anniversary|camouflage|embers|members|vintage|tinsel|confetti|stars|relic|printingplate|imagevariation|vapor|ghosts|cats|witches|bats|mummies|pulsar|pumpkin|hyper|logofractor|skeleton|hologram|spider|bunny|flowers)$/;
+      var noise = /^(?:base|rc|rookie|rookies|card|cards|prospect|prospects|draft|pick|picks|brewers|milwaukee|mlb|baseball|topps|panini|leaf|series|1st|first|edition|the|of|and|sp|ssp|sn|nm|mint|psa|bgs|sgc|free|shipping|delivery|numbered)$/;
+      var ranked = pool.map(function(entry){
+        var c=entry.card, rest=(" "+raw+" ").replace(" "+entry.product+" "," ").trim();
+        var n=words(c.cardNumber); if(n) rest=(" "+rest+" ").replace(" "+n+" "," ").trim();
+        if (c.product==="2024 Panini National Treasures") rest=rest.replace(/\btriple\b/g,"trio");
+        var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base"), variantWords=new Set(variant.split(" "));
+        if (c.product==="2024 Topps Update" && c.cardNumber==="89US-11" && (titleWords.has("1989") || cardNo==="89us11")) {
+          titleWords.add("35th"); titleWords.add("anniversary");
+        }
+        if ((c.product==="2022 Bowman Chrome" && c.cardNumber==="BI-21" ||
+             c.product==="2024 Bowman" && c.cardNumber==="BTP-35") && !run && !isProof) {
+          titleWords.add("bowman");
+          if (c.cardNumber==="BTP-35" && cardNo==="btp35") { titleWords.add("scouts"); titleWords.add("top"); }
+          if (c.cardNumber==="BI-21" && cardNo==="bi21") titleWords.add("invicta");
+          if (!c.copies) titleWords.delete("refractor");
+        }
+        if (c.product==="2021 Bowman Draft" && c.cardNumber==="CDA-TB" && titleWords.has("auto") &&
+            titleWords.has("wave") && run && run!=="1" && variantWords.has("refractor")) {
+          titleWords.add("chrome"); titleWords.add("refractor");
+        }
+        if (c.product==="2024 Panini National Treasures" && run==="25" && contains(rest,"game gear") &&
+            titleWords.has("swatch") && (titleWords.has("dual") || titleWords.has("trio"))) {
+          titleWords.add("holo"); titleWords.add("silver");
+        }
+        if (c.product==="2024 Bowman's Best" && cardNo==="tabms" && (run || /\b(?:gold|red|orange)\b/.test(rest))) {
+          titleWords.add("triple"); titleWords.add("auto");
+          if (variantWords.has("refractor")) titleWords.add("refractor");
+          // Each numbered triple autograph has a unique finish in this set.
+          if (run && pool.length===1) ["gold","red","orange"].forEach(function(w){
+            if(variantWords.has(w)) titleWords.add(w);
+          });
+        }
+        if (c.product==="2024 Topps Heritage" && run==="75" && titleWords.has("chrome")) titleWords.delete("border");
+        // The Metal Draft base autograph checklist labels only the finish.
+        var metalAuto=c.product==="2021 Leaf Metal Draft" && c.cardNumber==="BA-TB1" && !isProof;
+        if (metalAuto && titleWords.has("crystal")) titleWords.delete("auto");
+        if(entry.product==="topps pristine" && titleWords.has("auto")) titleWords.add("pristine");
+        var stated=Array.from(titleWords).filter(function(w){
+          return marker.test(w) || w==="lava" || (c.product==="2021 Bowman Draft" && w==="asia") ||
+            (c.product==="2024 Pulse (unlicensed)" && /^(?:emerald|ruby)$/.test(w)) || (c.product==="2024 Panini National Treasures" && /^(?:dual|trio)$/.test(w));
+        });
+        var contrad=stated.some(function(w){return !variantWords.has(w);}) ||
+          (metalAuto && /\b(?:unsigned|non auto|no auto|nonauto)\b/.test(rest));
+        if(/\b(?:mini|short print|sp|ssp|image variation|photo variation|variation|parallel|error|negative)\b/.test(rest) && !run && !stated.length && !/\b(?:mini|short print|sp|ssp|variation|negative)\b/.test(variant))contrad=true;
+        if((variant==="base" || !variant) && (/\b(?:sp|ssp|parallel|error|short print|colored|coloured|foil|rainbow)\b/.test(rest) || /\b\w+(?:foil|fractor|glitter)\b/.test(rest)))contrad=true;
+        if(isProof && window.CardCatalog.getInfo(c).signature!== (/\bunsigned\b/i.test(title)?"unsigned":/\b(?:auto|autographed|signed|autograph)\b/i.test(title)?"signed":"unknown"))contrad=true;
+        var required=Array.from(variantWords).filter(function(w){return w && !noise.test(w) && !/^\d+$/.test(w);});
+        var full=!contrad && required.every(function(w){return titleWords.has(w);});
+        if(c.product==="2024 Bowman's Best" && cardNo==="tabms" && !run && !/\b(?:gold|red|orange)\b/.test(rest)) full=false;
+        if(variant==="first card"){
+          full=full&&contains(rest,"first card");
+          if(full)required=["first","card"];
+        }
+        if((variant==="base" || !variant) && stated.length) full=false;
+        return {card:c,full:full,contrad:contrad,specificity:required.length};
+      });
+      var plausible=ranked.filter(function(r){return !r.contrad;});
+      var full=plausible.filter(function(r){return r.full && (r.specificity || !r.card.copies || run);});
+      if(!run && !isProof && !full.length && cardNo) {
+        // A unique base insert can omit the long subset name in the title.
+        var plain=plausible.filter(function(r){return !r.card.copies;});
+        if(plain.length===1 && !/\b(?:pulsar|parallel|variation|short print|sp|ssp)\b/.test(raw))full=plain;
+      }
+      var selected=null;
+      if(full.length){
+        var specificity=Math.max.apply(null,full.map(function(r){return r.specificity;}));
+        var best=full.filter(function(r){return r.specificity===specificity;});
+        if(best.length===1) selected=best[0];
+      }
+      if(!selected && plausible.length===1 && run && run!=="1" && !isProof && !plausible[0].contrad) {
+        // A serial alone must never promote an unmentioned autograph or image variation.
+        var inferred=words(plausible[0].card.cardSet);
+        if(!["auto","variation","swatch"].some(function(w){return contains(inferred,w)&&!contains(raw,w);}))selected=plausible[0];
+      }
+      if(selected && !isProof && !window.CardCatalog.isChecklistCard(selected.card))return review("Verify the catalogue entry");
+      if(selected && (run==="1" || String(selected.card.copies)==="1" || isProof)) {
+        if(selected.full && selected.specificity>0 && (cardNo || new Set(allForSet.map(function(r){return number(r.card.cardNumber);})).size===1) &&
+          (isProof || explicitOne || run==="1" && /\b(?:black|platinum|magenta|red|gold|white|yellow|blue|purple|green|orange|aqua|rose|holo|foil|rainbow|sapphire|bronz[e]?|vinyl|fractor|superfractor|foilfractor|first card|earth|fire|galaxy|water|sky|ivory|mlb|inception|ruby|wood|holiday|logo)\b/.test(raw)))
+          return {card:selected.card,score:100};
+        return review("Verify the exact 1/1 finish");
+      }
+      if(run==="1"||isProof)return review(isProof ? "Proof finish unclear" : "1/1 finish unclear");
+      if(selected && run!=="1" && (run || !selected.card.copies || selected.full) &&
+         (cardNo || new Set(pool.map(function(r){return number(r.card.cardNumber);})).size===1 || selected.full && full.length===1 && selected.specificity>0)) {
         return {card:selected.card,score:100};
-      return review("Verify the exact 1/1 finish");
+      }
+      if(!plausible.length) return review(run ? "No matching finish /"+run : "Finish conflicts with the checklist");
+      var choices=full.length>1 ? full : plausible;
+      if(choices.length<=8) p.matchOptions=choices.map(r=>r.card.id);
+      var possibleNumbers=Array.from(new Set(choices.map(r=>r.card.cardNumber)));
+      var finishes=Array.from(new Set(choices.map(r=>r.card.cardSet||"Base")));
+      p.matchReview=cardNo==="tabms" && !run && choices.length>1 ? "Triple auto · check serial" :
+        !cardNo && possibleNumbers.length===2 ? "#"+possibleNumbers.join(" or #") :
+        finishes.length===2 ? finishes.join(" or ") : "Finish unclear";
+      var suggestion=matchEbayByTitleScan(p,plausible.map(function(r){return r.card;}));
+      return suggestion ? Object.assign({},suggestion,{score:80}) : null;
     }
-    if(run==="1"||isProof)return review(isProof ? "Proof finish unclear" : "1/1 finish unclear");
-    if(selected && run!=="1" && (run || !selected.card.copies || selected.full) &&
-       (cardNo || new Set(pool.map(function(r){return number(r.card.cardNumber);})).size===1 || selected.full && full.length===1 && selected.specificity>0)) {
-      return {card:selected.card,score:100};
-    }
-    if(!plausible.length) return review(run ? "No matching finish /"+run : "Finish conflicts with the checklist");
-    var choices=full.length>1 ? full : plausible;
-    if(choices.length<=8) p.matchOptions=choices.map(r=>r.card.id);
-    var possibleNumbers=Array.from(new Set(choices.map(r=>r.card.cardNumber)));
-    var finishes=Array.from(new Set(choices.map(r=>r.card.cardSet||"Base")));
-    p.matchReview=cardNo==="tabms" && !run && choices.length>1 ? "Triple auto · check serial" :
-      !cardNo && possibleNumbers.length===2 ? "#"+possibleNumbers.join(" or #") :
-      finishes.length===2 ? finishes.join(" or ") : "Finish unclear";
-    var suggestion=matchEbayByTitleScan(p,plausible.map(function(r){return r.card;}));
-    return suggestion ? Object.assign({},suggestion,{score:80}) : null;
+
   }
 
   function matchToCards(p) {
@@ -7540,7 +8264,10 @@ function COMCScannerPanel(props) {
     var rows = parseEbayClipboard(input).map(function(p) {
       return {parsed:p, match:matchToCards(p), raw:p.rawSet};
     });
-    if (rows.some(r=>r.parsed.source==="eBay" && (!r.match || r.match.score<90))) rows=ebayPhotoRows(rows);
+    var photoHelper=typeof window!=="undefined" && window.MODE==="tb" && window.TBScannerPhotos;
+    var blocked=typeof ebayBlocked==="undefined"?{}:ebayBlocked;
+    if(photoHelper?.reviewedRows)rows=photoHelper.reviewedRows(rows,cards,blocked);
+    if (rows.some(r=>r.parsed.source==="eBay" && (!r.match || r.match.score<90))) rows=ebayPhotoRows(rows,blocked);
     var receipts = rows.some(function(r){return r.parsed.recordType === "purchase" || r.parsed.kind === "purchase";});
     if (recheck) {
       // Re-evaluate the saved text with today's catalogue and inventory.
@@ -7553,7 +8280,11 @@ function COMCScannerPanel(props) {
       if (pricingEnabled && !receipts) {
         var batch = loadPriceHistory();
         rows.forEach(function(r) {
-          if (r.match && r.match.score >= 90 && !r.match.variantMismatch && r.parsed.price) recordPrice(r.match.card.id,r.parsed.price,"eBay",r.parsed.rawSet,batch,r.parsed);
+          if(photoHelper?.verifyFront?.(r) && !r.match?.override && !blocked[r.parsed.rawSet?.trim()]) {
+            deferredPrices.current.add(r);
+            return;
+          }
+          if (!r.match?.photo && r.match && r.match.score >= 90 && !r.match.variantMismatch && r.parsed.price) recordPrice(r.match.card.id,r.parsed.price,"eBay",r.parsed.rawSet,batch,r.parsed);
         });
         saveScanHistory(batch);
       }
@@ -7566,7 +8297,7 @@ function COMCScannerPanel(props) {
   // An eBay item ID takes precedence over offer details. Plain text must
   // independently agree on title, type, price and postage. Never turn a
   // text-only association into a persistent pin or price observation.
-  function ebayPhotoRows(rows) {
+  function ebayPhotoRows(rows,blocked) {
     var photos=window.MODE==="tb" && window.TB_LISTING_PHOTOS;
     if(!photos || !photos.length) return rows;
     function key(p){
@@ -7589,7 +8320,7 @@ function COMCScannerPanel(props) {
     rows.forEach(function(r){var k=key(r.parsed); counts.set(k,(counts.get(k)||0)+1);});
     return rows.map(function(row) {
       var p=row.parsed;
-      if (p.source!=="eBay" || p.recordType!=="listing" || p.kind!=="asking" || p.conflictingItemIds ||
+      if (row.photoChecked || blocked?.[p.rawSet?.trim()] || p.source!=="eBay" || p.recordType!=="listing" || p.kind!=="asking" || p.conflictingItemIds ||
           row.match && (row.match.override || row.match.score>=90) || !/\btyler\s+black\b/i.test(p.rawSet)) return row;
       var k=key(p), id=p.itemId || p.sourceItemId;
       var refs=photos.filter(ref=>ref.key===k && (id ? String(id)===ref.item : counts.get(k)===1 && sameOffer(p,ref)));
