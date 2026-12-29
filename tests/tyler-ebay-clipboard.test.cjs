@@ -335,7 +335,7 @@ test("automatic photo pass resolves a new offer through the normal checklist and
 });
 test("front comparison can resolve a pose but cannot contradict the printed number",async()=>{
   const row=listing("123450000002");
-  const compare=(photo,a,b)=>a.key==="3t4AAeSwNsBrMB92"?0:1;
+  const compare=(photo,a,b)=>a.cardNumber==="US150"?0:1;
   let result;
   await photos.scan({...setup,rows:[row],compare,onResult:(i,r)=>result=r});
   assert.equal(exact(result),null);

@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const {compare} = require("../photo-front.js");
+const {compare,reference} = require("../photo-front.js");
 
 // Synthetic images keep the unit tests offline and free of seller assets.
 function canvas(width,height) {
@@ -34,4 +34,22 @@ test("a tie, blank input, unusable reference, unrelated image or read failure re
     assert.equal(compare(...args,canvas),null);
   }
   assert.equal(compare(a,a,b,()=>{throw Error("canvas read failed")}),null);
+});
+
+test("four stored 2024 pose references work offline and can mix with live images",()=>{
+  for (const code of ["US144","US150","USC124","USC174"]) {
+    const ref = reference(code);
+    assert.equal(ref.cardNumber,code);
+    assert.equal(ref.patches.length,63);
+    for (const patch of ref.patches) {
+      assert.equal(patch.a.length,25);
+      assert.ok(Math.abs(Math.hypot(...patch.a)-1)<1e-5);
+      assert.ok(Math.abs(patch.a.reduce((s,x)=>s+x,0))<1e-5);
+    }
+    assert.equal(compare(a,ref,a,canvas),1);
+  }
+  assert.equal(reference("usc124").cardNumber,"USC124");
+  assert.equal(reference("US138"),null);
+  assert.equal(reference(null),null);
+  assert.equal(compare(b,reference("US144"),reference("US150"),canvas),null);
 });
