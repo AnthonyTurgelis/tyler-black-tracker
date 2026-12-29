@@ -6508,7 +6508,7 @@ function COMCScannerPanel(props) {
     var raw = words(title.replace(/\btyler\s+black\b/ig," ").replace(/(?:#\s*)?\b\d+\s*\/\s*\d+\b|#?\s*\/\s*\d+\b/g," "));
     // Keep release-specific synonyms local. A Prizm in another set is not a Holo.
     raw=raw.replace(/\bcarolina mudcats\b/g," ").replace(/\bbowman baseball draft\b/g,"bowman draft")
-      .replace(/\btopps 20[12]\d update\b/g,"topps update").replace(/\b(?:triple|trio)\b/g,"trio");
+      .replace(/\btopps 20[12]\d update\b/g,"topps update");
     if(p.year==="2021" && contains(raw,"bowman draft")) raw=raw.replace(/\basia mojo\b/g,"asia");
     // The Invicta and Scouts base inserts are often advertised as refractors.
     // Preserve every colour, pattern and serial for parallel matching.
@@ -6586,7 +6586,8 @@ function COMCScannerPanel(props) {
     var ranked = pool.map(function(entry){
       var c=entry.card, rest=(" "+raw+" ").replace(" "+entry.product+" "," ").trim();
       var n=words(c.cardNumber); if(n) rest=(" "+rest+" ").replace(" "+n+" "," ").trim();
-      var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base").replace(/\btriple\b/g,"trio"), variantWords=new Set(variant.split(" "));
+      if (c.product==="2024 Panini National Treasures") rest=rest.replace(/\btriple\b/g,"trio");
+      var titleWords=new Set(rest.split(" ")), variant=words(c.cardSet || "Base"), variantWords=new Set(variant.split(" "));
       if (c.product==="2024 Topps Update" && c.cardNumber==="89US-11" && (titleWords.has("1989") || cardNo==="89us11")) {
         titleWords.add("35th"); titleWords.add("anniversary");
       }
@@ -6602,7 +6603,7 @@ function COMCScannerPanel(props) {
       if (c.product==="2024 Panini National Treasures" && run==="25" && titleWords.has("holo") &&
           contains(rest,"game gear") && titleWords.has("swatch") && (titleWords.has("dual") || titleWords.has("trio"))) titleWords.add("silver");
       if (c.product==="2024 Bowman's Best" && cardNo==="tabms" && (run || /\b(?:gold|red|orange)\b/.test(rest))) {
-        titleWords.add("trio"); titleWords.add("auto");
+        titleWords.add("triple"); titleWords.add("auto");
         if (variantWords.has("refractor")) titleWords.add("refractor");
         // Each numbered triple autograph has a unique finish in this set.
         if (run && pool.length===1) ["gold","red","orange"].forEach(function(w){
@@ -7234,6 +7235,33 @@ function COMCScannerPanel(props) {
     setShowInput(false);
   }
 
+  function runEbayScan(input, recheck) {
+    var rows = parseEbayClipboard(input).map(function(p) {
+      return {parsed:p, match:matchToCards(p), raw:p.rawSet};
+    });
+    if (rows.some(r=>r.parsed.source==="eBay" && (!r.match || r.match.score<90))) rows=ebayPhotoRows(rows,false);
+    var receipts = rows.some(function(r){return r.parsed.recordType === "purchase" || r.parsed.kind === "purchase";});
+    if (recheck) {
+      // Re-evaluate the saved text with today's catalogue and inventory.
+      // No market observations, purchases or clipboard changes on replay.
+      if (receipts) {setImportMessage("Use the receipt importer for purchases.");return;}
+      setRawInput(input);
+      setMode("ebay");
+      if (rows.length) setImportMessage("Rechecked against current inventory. No changes saved.");
+    } else if (rows.length) {
+      if (pricingEnabled && !receipts) {
+        var batch = loadPriceHistory();
+        rows.forEach(function(r) {
+          if (r.match && r.match.score >= 90 && !r.match.variantMismatch && r.parsed.price) recordPrice(r.match.card.id,r.parsed.price,"eBay",r.parsed.rawSet,batch,r.parsed);
+        });
+        saveScanHistory(batch);
+      }
+      // Never persist a receipt. A failed scan leaves the last successful search available.
+      if (!receipts) try {localStorage.setItem(tbk("last-ebay-paste-v1"),input);} catch(e) {}
+    }
+    finishScan(rows);
+  }
+
   // Resolve known public listing photos by item ID. In text-only pastes
   // sellers can reuse titles. Never save a title-only association as a pin,
   // market price or inventory change. Keep it opt-in, scoped to this scan.
@@ -7261,33 +7289,6 @@ function COMCScannerPanel(props) {
       return {raw:row.raw,parsed:resolved,match:{card:card,score:100,photo:photo}};
     });
   }
-  function runEbayScan(input, recheck) {
-    var rows = parseEbayClipboard(input).map(function(p) {
-      return {parsed:p, match:matchToCards(p), raw:p.rawSet};
-    });
-    rows=ebayPhotoRows(rows,false);
-    var receipts = rows.some(function(r){return r.parsed.recordType === "purchase" || r.parsed.kind === "purchase";});
-    if (recheck) {
-      // Re-evaluate the saved text with today's catalogue and inventory.
-      // No market observations, purchases or clipboard changes on replay.
-      if (receipts) {setImportMessage("Use the receipt importer for purchases.");return;}
-      setRawInput(input);
-      setMode("ebay");
-      if (rows.length) setImportMessage("Rechecked against current inventory. No changes saved.");
-    } else if (rows.length) {
-      if (pricingEnabled && !receipts) {
-        var batch = loadPriceHistory();
-        rows.forEach(function(r) {
-          if (r.match && r.match.score >= 90 && !r.match.variantMismatch && r.parsed.price) recordPrice(r.match.card.id,r.parsed.price,"eBay",r.parsed.rawSet,batch,r.parsed);
-        });
-        saveScanHistory(batch);
-      }
-      // Never persist a receipt. A failed scan leaves the last successful search available.
-      if (!receipts) try {localStorage.setItem(tbk("last-ebay-paste-v1"),input);} catch(e) {}
-    }
-    finishScan(rows);
-  }
-
   function runComcScan(input, recheck) {
     var shopItems = parseCOMCShopText(input);
     var shopResults = shopItems.map(function(p) {

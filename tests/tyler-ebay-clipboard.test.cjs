@@ -36,7 +36,7 @@ const scanner = new Function("window",[
   part("var VARIANT_NORMALIZE", "var OTHER_TYLERS"),
   part("function matchTylerEbay(", "function parseCSV(text)"),
   part("function detectMode(text)", "/* --- TCDB COLLECTION PARSER"),
-  part("function ebayPhotoRows(", "function runComcScan("),
+  part("function runEbayScan(", "function runComcScan("),
   "let rows; function finishScan(value){ rows=value; }",
   "function setMode(){} function setRawInput(){} function setImportMessage(){}",
   "return {detectMode, parseEbayClipboard, groupScanOffers, ebayPhotoRows, replay(input){scanPage=window.ScanCurrency.pageEvidence(input); runEbayScan(input,true);return rows;}};"
