@@ -1,5 +1,5 @@
 {
-  "buildCommand": "node --test tests/*.test.cjs",
+  "buildCommand": "node --test tests/*.test.cjs && node scripts/ocr-assets.cjs",
   "outputDirectory": ".",
   "framework": null,
   "headers": [
