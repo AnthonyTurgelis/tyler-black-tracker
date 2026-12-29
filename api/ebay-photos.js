@@ -49,6 +49,8 @@ module.exports=async function handler(req,res){
       const photo=await read("https://i.ebayimg.com/images/g/"+image+"/s-l"+size+".jpg",true);
       if(!photo)return res.status(404).end();
       if(req.query.info==="1")return res.status(200).json({type:photo.type,bytes:photo.data.length});
+      // Preview-only diagnostic for clients that cannot return binary images.
+      if(req.query.sample==="1")return res.status(200).json({mime:photo.type,jpeg:photo.data.toString("base64")});
       res.setHeader("Content-Type",photo.type);
       res.setHeader("Cache-Control","public, max-age=86400, s-maxage=604800");
       return res.status(200).send(photo.data);
