@@ -39,7 +39,7 @@ const scanner = new Function("window",[
   part("function runEbayScan(", "function runComcScan("),
   "let rows; function finishScan(value){ rows=value; }",
   "function setMode(){} function setRawInput(){} function setImportMessage(){}",
-  "return {detectMode, parseEbayClipboard, groupScanOffers, ebayTextWithLinks, pinKey, replay(input){scanPage=window.ScanCurrency.pageEvidence(input); runEbayScan(input,true);return rows;}};"
+  "return {cards, matchTitle:t=>matchTylerEbay(parseEbayTitle(t),cards), detectMode, parseEbayClipboard, groupScanOffers, ebayTextWithLinks, pinKey, replay(input){scanPage=window.ScanCurrency.pageEvidence(input); runEbayScan(input,true);return rows;}};"
 ].join("\n"))(browser);
 const title = "2024 Topps Update Tyler Black #US150 Gold 12/2024";
 const detail = "Pre-Owned\nC $6.25\nBuy It Now\n+C $1.25 delivery\nLocated in United States";
@@ -248,4 +248,136 @@ test("new seller wording preserves Asia, swatch count, auto type and serial boun
   const rows=scanner.replay(cases.map(([t])=>t+" Tyler Black\n"+detail).join("\n"));
   assert.equal(rows.length,cases.length);
   rows.forEach((r,i)=>assert.equal(exact(r),cases[i][1],r.raw));
+});
+test("rich paste keeps four unique eBay photos after the item without displacing delivery",()=>{
+  const id="123456789012", keys=["front~_1","back-2","three","four"];
+  const photos=keys.map(key=>"https://i.ebayimg.com/images/g/"+key+"/s-l1200.jpg");
+  const plain=[title+" Image 1 of 3","",title,label,...Array(14).fill("Note"),detail].join("\n");
+  const linked=scanner.ebayTextWithLinks(plain,[{title,id,keys:[keys[0],...keys,"overflow","bad/path"]}]);
+  assert.deepEqual(linked.split("\n").filter(l=>l.startsWith("http")),["https://www.ebay.com/itm/"+id,...photos]);
+  const rows=scanner.replay(linked);
+  assert.equal(rows.length,1);
+  const p=rows[0].parsed;
+  assert.equal(p.itemId,id);
+  assert.equal(p.totalPrice,"7.50");
+  assert.ok(p.currencyText.includes(photos.join("\n")));
+  const single=scanner.ebayTextWithLinks(title+label+"\n"+detail,[{title,keys}]);
+  const [row]=scanner.replay(single);
+  assert.ok(row.parsed.currencyText.includes(photos[0]));
+  assert.ok(!row.parsed.itemId);
+  assert.equal(row.parsed.totalPrice,"7.50");
+});
+test("rich paste never pairs photos across different items sharing a caption",()=>{
+  const plain=title+label+"\n"+detail;
+  const a={title,id:"123456789012",keys:["abc"]}, b={title,id:"456789012345",keys:["xyz"]};
+  for(const links of [[a,b],[a,{title,keys:b.keys}],[{...a,ambiguous:true}],[{...a,title:"Tyler Black Other Card"}]]){
+    assert.equal(scanner.ebayTextWithLinks(plain,links),plain);
+  }
+  const repeated=plain+"\n"+plain;
+  assert.equal(scanner.ebayTextWithLinks(repeated,[a]),repeated);
+});
+test("rich HTML extracts src, data-src and srcset only from the matching result",()=>{
+  // Supply just the DOM fields used by the inert template reader. The test
+  // runner needs no browser, remote requests or DOM package.
+  const extract=new Function("document","window","text","var multiSubject=false;\n"+
+    part("function ebayClipboardText(","function parseEbayClipboard(")+
+    '\nreturn ebayClipboardText(text,"https://i.ebayimg.com");');
+  const input=title+label+"\n"+detail;
+  const photo=k=>"https://i.ebayimg.com/images/g/"+k+"/s-l220.webp?tracking=x";
+  for (const kind of ["s-card","s-item"]) {
+    const box={getAttribute:()=>kind};
+    function element(tag,attrs={},textContent="") {
+      return {textContent,parentElement:box,getAttribute:k=>attrs[k]||null,
+        matches:s=>s.split(",").includes(tag),
+        closest(s){
+          if(s==="a[href]")return tag==="a"?this:null;
+          if(s===".s-card,.s-item"||s.includes("s-item__image"))return box;
+          return null;
+        }};
+    }
+    const nodes=[element("span",{},title),
+      element("img",{src:photo("first"),"data-src":photo("second"),srcset:photo("first")+" 1x, "+photo("third")+" 2x"}),
+      element("img",{src:photo("icon"),class:kind+"__seller-avatar"}),
+      element("img",{src:photo("other"),alt:"Mike Trout"}),
+      element("img",{src:photo("fake").replace("ebayimg.com","ebayimg.com.invalid")})];
+    const read=()=>extract({createElement:()=>({content:{querySelectorAll:()=>nodes}})},browser,input);
+    const images=["first","second","third"].map(k=>"https://i.ebayimg.com/images/g/"+k+"/s-l1200.jpg");
+    assert.deepEqual(read().split("\n").filter(v=>v.startsWith("https")),images);
+    nodes.push(element("a",{href:"https://www.ebay.ca/itm/123456789012?tracking=x"},title));
+    assert.deepEqual(read().split("\n").filter(v=>v.startsWith("https")),["https://www.ebay.com/itm/123456789012",...images]);
+    nodes.push(element("a",{href:"https://www.ebay.com/itm/123456789013"},title));
+    assert.equal(read(),input);
+  }
+});
+
+const photos=require("../scanner-photos.js");
+const newTitle="2024 Topps Update Orange Crackle Foilboard /299 Brewers Tyler Black Rookie";
+const listing=id=>scanner.replay(scanner.ebayTextWithLinks(newTitle+"\n"+detail,
+  [{title:newTitle,id,keys:["frontPhoto123","backPhoto123"]}]))[0];
+const setup={
+  cards:scanner.cards,matchTitle:scanner.matchTitle,load:async k=>({key:k}),
+  createWorker:async()=>({terminate(){}}),
+  read:async(img,w,url)=>img.key==="backPhoto123"?[{url,text:"US144",confidence:84}]:[]
+};
+test("automatic photo pass resolves a new offer through the normal checklist and preserves price, seller and shipping",async()=>{
+  const original=listing("123450000001");
+  assert.equal(exact(original),null);
+  const results=[];
+  await photos.scan({...setup,rows:[original],onResult:(i,r)=>results.push(r)});
+  assert.equal(exact(results[0]),1358);
+  assert.equal(results[0].match.photo.item,"123450000001");
+  assert.match(results[0].match.photo.url,/\/backPhoto123\//);
+  for(const field of ["price","currency","shippingNum","totalPrice","listingType","seller","itemId"])
+    assert.equal(results[0].parsed[field],original.parsed[field]);
+  assert.equal(results[0].parsed.photoByOffer,true);
+  assert.equal(results[0].parsed.matchReview,undefined);
+  assert.equal(exact(original),null);
+});
+test("front comparison can resolve a pose but cannot contradict the printed number",async()=>{
+  const row=listing("123450000002");
+  const compare=(photo,a,b)=>a.key==="3t4AAeSwNsBrMB92"?0:1;
+  let result;
+  await photos.scan({...setup,rows:[row],compare,onResult:(i,r)=>result=r});
+  assert.equal(exact(result),null);
+  assert.equal(result.photoStatus,"Photo inconclusive");
+  await photos.scan({...setup,rows:[row],compare,read:async()=>[],onResult:(i,r)=>result=r});
+  assert.equal(result.match.card.cardNumber,"US150");
+  assert.match(result.match.photo.reason,/Front photo/);
+});
+test("unrelated item IDs, blocked gallery, unrecognizable photos, receipts and pinned offers fail safely",async()=>{
+  const row=listing("123450000003"), noPhoto={...row,parsed:{...row.parsed,currencyText:newTitle}};
+  const pinned={...row,match:{override:true}};
+  assert.deepEqual(photos.pending([row,pinned],{[newTitle]:true}),[]);
+  assert.deepEqual(photos.pending([row,pinned,{...row,parsed:{...row.parsed,kind:"purchase"}}]),[]);
+  assert.deepEqual(photos.pending([pinned,{...row,match:{score:100}},row]),[2]);
+  for (const lookup of [async()=>({id:"123450000005",keys:["backPhoto123"]}),async()=>{throw Error("Unavailable")}]){
+    let result;
+    await photos.scan({...setup,rows:[noPhoto],lookup,onResult:(i,r)=>result=r});
+    assert.equal(exact(result),null);assert.equal(result.photoStatus,"Photo unavailable");
+  }
+  let matched;
+  await photos.scan({...setup,rows:[noPhoto],lookup:async()=>({id:"123450000003",keys:["backPhoto123"]}),onResult:(i,r)=>matched=r});
+  assert.equal(exact(matched),1358);
+  assert.deepEqual(photos.keys("https://i.ebayimg.com.evil/images/g/backPhoto123/s-l300.jpg"),[]);
+});
+test("a stopped photo scan cannot apply a late result and releases its worker",async()=>{
+  const controller=new AbortController();
+  let released=0,updates=0;
+  await photos.scan({...setup,rows:[listing("123450000004")],signal:controller.signal,
+    createWorker:async()=>({terminate(){released++;}}),
+    read:async()=>{controller.abort();return [{text:"US144",confidence:99}];},
+    onResult:()=>updates++});
+  assert.equal(updates,0);assert.equal(released,1);
+});
+test("the mounted scanner ignores photo results after a pick or replacement scan",()=>{
+  const batch=[listing("123450000006")];
+  const hook=part("  var [photoBatch,", "  var _ebi =");
+  const mount=new Function("useEffect","useState","setParsed","window","parsed",
+    "var multiSubject=false, mode='ebay', showInput=false, rawInput='test',ebayBlocked={},scanCurrency='CAD',cards=[];"+hook);
+  let current=batch,cleanup,finish;
+  const w={TBScannerPhotos:{pending:()=>[0],scan:async args=>{finish=args.onResult;}}};
+  mount(fn=>cleanup=fn(),v=>[v,()=>{}],fn=>current=fn(current),w,batch);
+  const picked={...batch[0],match:{override:true,score:100}};
+  current=[picked];finish(0,{bad:true});assert.equal(current[0],picked);
+  cleanup();current=batch;finish(0,{bad:true});assert.equal(current,batch);
 });

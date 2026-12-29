@@ -2413,7 +2413,7 @@ function TylerBlackTracker() {
         ) : activeTab === "tweets" ? (
           <LinkedTweetsPanel isOwner={isOwner} />
         ) : activeTab === "comc_scanner" ? (
-          <COMCScannerPanel saveSportCard={sportMode ? saveSportCatalogRecord : null} copySummaries={copySummaries} cards={ALL_CARDS} statuses={statuses} cardDetails={cardDetails} updateCardDetail={updateCardDetail} setCardStatus={setCardStatus} importPurchaseCopy={importPurchaseCopy} needsSync={needsSync} setDetailedCardId={setDetailedCardId} setActiveTab={setActiveTab} persistedState={scannerStateRef.current} onStateChange={function(s) { scannerStateRef.current = s; }} editCustomCardById={editCustomCardById} />
+          <COMCScannerPanel publicMedia={publicMedia} saveSportCard={sportMode ? saveSportCatalogRecord : null} copySummaries={copySummaries} cards={ALL_CARDS} statuses={statuses} cardDetails={cardDetails} updateCardDetail={updateCardDetail} setCardStatus={setCardStatus} importPurchaseCopy={importPurchaseCopy} needsSync={needsSync} setDetailedCardId={setDetailedCardId} setActiveTab={setActiveTab} persistedState={scannerStateRef.current} onStateChange={function(s) { scannerStateRef.current = s; }} editCustomCardById={editCustomCardById} />
         ) : activeTab === "targets" ? (
           <TargetsPanel cards={ALL_CARDS} statuses={statuses} setCardStatus={setCardStatus} updateCardDetail={updateCardDetail} setDetailedCardId={setDetailedCardId} setActiveTab={setActiveTab} initialCardFilter={targetCardFilter} setTargetCardFilter={setTargetCardFilter} />
         ) : activeTab === "prices" ? (
@@ -4651,6 +4651,33 @@ function COMCScannerPanel(props) {
   var comcOverrides = _cov[0], setComcOverrides = _cov[1];
   var _ebl = useState(function(){ var b = loadEbayBlocked(); EBAY_BLOCKED = b; return b; });
   var ebayBlocked = _ebl[0], setEbayBlocked = _ebl[1];
+  var [photoBatch, setPhotoBatch] = useState(0);
+  var [photoRemaining, setPhotoRemaining] = useState(0);
+  useEffect(function(){
+    var helper=window.TBScannerPhotos;
+    if(multiSubject || mode!=="ebay" || showInput || !parsed.length || !helper)return;
+    var batch=parsed, left=helper.pending(batch,ebayBlocked).length;
+    setPhotoRemaining(left);
+    if(!left)return;
+    var control=new AbortController();
+    helper.scan({
+      rows:batch, cards:cards, blocked:ebayBlocked, signal:control.signal,
+      photos:id=>window.TrackerMedia?.exactVariantPhotos(id,props.publicMedia),
+      matchTitle:title=>matchTylerEbay(parseEbayTitle(title),cards),
+      onResult:function(index,row) {
+        if(control.signal.aborted)return;
+        setParsed(function(current){
+          // Preserve picks, pin changes and any replacement scan made in flight.
+          if(current[index]!==batch[index] || control.signal.aborted)return current;
+          var next=current.slice();next[index]=row;return next;
+        });
+        setPhotoRemaining(--left);
+      }
+    }).catch(function(){if(!control.signal.aborted)setPhotoRemaining(0);});
+    return function(){ control.abort(); };
+    // Individual photo results must not start a new batch.
+  },[photoBatch,mode,showInput,rawInput,ebayBlocked,scanCurrency]);
+
   var _ebi = useState(function(){ return loadEbayBids(); });
   var ebayBids = _ebi[0], setEbayBids = _ebi[1];
   var _sdp = useState({}), seenDrops = _sdp[0], setSeenDrops = _sdp[1]; // acknowledged price drop listings
@@ -5389,8 +5416,13 @@ function COMCScannerPanel(props) {
       if (!acceptsEbayTitle(title)) continue;
       var price = "", rawPrice = "", shipping = "", shippingNum = null, shippingCurrency = "UNKNOWN", timeLeft = "", condition = "";
       var listingType = "", bids = "", binPrice = "", binCurrency = "";
-      for (var j = i + 1; j < Math.min(i + 20, lines.length); j++) {
+      var endOfOffer=i+20;
+      for (var j = i + 1; j < Math.min(endOfOffer, lines.length); j++) {
         var jl = lines[j].trim();
+        // Photo references belong in currencyText, outside the price-line budget.
+        if(endOfOffer<i+24 && /^https:\/\/i\.ebayimg\.com\/images\/g\/[\w~-]{1,96}\/s-l1200\.jpg$/.test(jl)){
+          endOfOffer++;continue;
+        }
         if (!jl) continue;
         if (jl.indexOf("Opens in a new window or tab") !== -1) break;
         if (/^Related:|^Results Pagination|^Recently viewed|^Feedback$|^About eBay|^Tell us what/.test(jl)) break;
@@ -5476,61 +5508,109 @@ function COMCScannerPanel(props) {
     return listings;
   }
 
-  // Native paste includes links in an inert HTML fragment, even when the
-  // text only has titles. Keep item IDs, never HTML, images or tracking params.
+  // Inspect an inert clipboard fragment. Only item numbers and canonical
+  // eBay photo keys can leave it. Never insert the supplied HTML into the page.
   function ebayClipboardText(text, html) {
-    if (multiSubject || !html || !/\btyler\s+black\b/i.test(text) || !/ebay\./i.test(html) ||
+    if (multiSubject || !html || !/\btyler\s+black\b/i.test(text) || !/ebay\.|i\.ebayimg\.com/i.test(html) ||
         /(?:^|\n)\s*(?:Time placed|Order (?:number|date|total)|Purchase date)\s*[:\t]/i.test(text) ||
         window.CollectionScanner.receiptPipe(text)) return text;
     try {
       var template=document.createElement("template");
       template.innerHTML=html;
-      var links=[];
-      template.content.querySelectorAll("a[href]").forEach(function(a){
-        var href=a.getAttribute("href");
-        if(!/^https?:\/\/(?:www\.|m\.)?ebay\.(?:com|ca|co\.uk|com\.au|de|fr|it)\//i.test(href)) return;
-        var url=new URL(href);
-        var path=url.pathname.match(/^\/itm\/(?:[^/]+\/)?(\d{9,15})\/?$/i);
-        var id=path ? path[1] : /^\/p\//.test(url.pathname) ? url.searchParams.get("iid") : "";
-        if(!/^\d{9,15}$/.test(id))return;
-        var img=a.querySelector("img[alt]");
-        [a.textContent,a.getAttribute("aria-label"),img && img.alt].forEach(function(value){
-          if(value && /\btyler\s+black\b/i.test(value))links.push({title:value,id:id});
+      var groups=new Map(), links=[];
+      var captions=new Set(text.split(/\r?\n/).filter(t=>/\btyler\s+black\b/i.test(t)).map(ebayCaption));
+      function item(a){
+        if(!a)return "";
+        var href=a.getAttribute("href")||"";
+        if(!/^(?:https?:)?\/\/|^\/(?!\/)/i.test(href) || /[\\\s]/.test(href))return "";
+        try {
+          var u=new URL(href,"https://www.ebay.com");
+          if(u.username || u.password || u.port || !/^(?:www\.|m\.)?ebay\.(?:com|ca|co\.uk|com\.au|de|fr|it|es)$/i.test(u.hostname))return "";
+          var path=u.pathname.match(/^\/itm\/(?:[^/]+\/)?(\d{9,15})\/?$/i), ids=u.searchParams.getAll("iid");
+          if(path)return ids.every(id=>id===path[1])?path[1]:"";
+          return /^\/p\/\d+\/?$/i.test(u.pathname) && ids.length===1 && /^\d{9,15}$/.test(ids[0]) ? ids[0] : "";
+        }catch(e){return "";}
+      }
+      template.content.querySelectorAll("a[href],.s-card__title,.s-item__title,img,source").forEach(function(el){
+        var anchor=el.closest("a[href]"), id=item(anchor);
+        if(anchor && !id)return;
+        var box=el.closest(".s-card,.s-item") || anchor || el.closest("picture") || el;
+        for(var node=el;node;node=node.parentElement){
+          if(/(?:^|[\s_-])(?:seller|avatar|logo|icon|store|profile|related|similar|recommended|recommendations)(?:$|[\s_-])/i.test(node.getAttribute("class")||""))return;
+          if(node===box)break;
+        }
+        if(!groups.has(box))groups.set(box,{ids:new Set(),names:new Set(),keys:new Set()});
+        var g=groups.get(box);
+        if(id)g.ids.add(id);
+        function name(value){var t=ebayCaption(value);if(captions.has(t))g.names.add(t);}
+        if(!el.matches("img,source")){
+          name(el.textContent);name(el.getAttribute("aria-label"));name(el.getAttribute("title"));return;
+        }
+        var img=el.matches("img")?el:el.closest("picture")?.querySelector("img");
+        var alt=img && img.getAttribute("alt")||"";
+        if(/\b(?:seller|avatar|logo|icon|profile)\b/i.test(alt))return;
+        if(alt && !captions.has(ebayCaption(alt)) &&
+            !/^(?:(?:item|product|listing|gallery) )?(?:image|picture|photo|thumbnail|front|back)(?: \d+(?: of \d+)?)?$/i.test(alt.trim()))return;
+        name(alt);
+        if(!id && !captions.has(ebayCaption(alt)) && !el.closest('[class*="s-card__image"],[class*="s-card__media"],[class*="s-item__image"],[class*="s-item__img"]'))return;
+        function photo(value){
+          var m=String(value||"").trim().match(/^(?:https?:)?\/\/i\.ebayimg\.com\/images\/g\/([\w~-]{1,96})\/s-l\d{1,5}\.(?:jpe?g|webp|avif|png)(?:[?#][^\s]*)?$/i);
+          if(m)g.keys.add(m[1]);
+        }
+        ["src","data-src","data-lazy-src"].forEach(k=>photo(el.getAttribute(k)));
+        ["srcset","data-srcset"].forEach(k=>(el.getAttribute(k)||"").split(",").forEach(v=>photo(v.trim().split(/\s+/)[0])));
+      });
+      groups.forEach(function(g){
+        g.names.forEach(function(title){
+          links.push({title:title,id:Array.from(g.ids)[0],keys:Array.from(g.keys),ambiguous:g.ids.size>1 || g.names.size>1});
         });
       });
       return ebayTextWithLinks(text,links);
     } catch(e){return text;}
   }
+  function ebayCaption(t) {
+    return String(t||"").normalize("NFKC").replace(/[‐‑‒–—]/g,"-").replace(/[‘’]/g,"'")
+      .replace(/\s*Opens in a new window or tab\s*$/i,"").replace(/\s+Image \d+ of \d+\s*$/i,"")
+      .replace(/\s+/g," ").trim().toLowerCase();
+  }
   function ebayTextWithLinks(text,links) {
-    function title(t){
-      return t.replace(/\s*Opens in a new window or tab\s*$/i,"").replace(/\s+Image \d+ of \d+\s*$/i,"")
-        .replace(/\s+/g," ").trim().toLowerCase();
-    }
-    var ids=new Map();
+    var byTitle=new Map();
     links.forEach(function(l){
-      var k=title(l.title);
-      if(!ids.has(k)) ids.set(k,new Set());
-      ids.get(k).add(l.id);
+      var k=ebayCaption(l.title);
+      if(!byTitle.has(k))byTitle.set(k,{ids:new Set(),keys:new Set(),anonymous:0});
+      var g=byTitle.get(k);
+      if(l.ambiguous)g.ambiguous=true;
+      if(/^\d{9,15}$/.test(l.id))g.ids.add(String(l.id));
+      else if(l.keys && l.keys.length)g.anonymous++;
+      (l.keys||[]).forEach(key=>{if(/^[\w~-]{1,96}$/.test(key))g.keys.add(key);});
     });
-    if(!ids.size)return text;
+    if(!byTitle.size)return text;
     var lines=text.replace(/\r\n?/g,"\n").split("\n");
-    // Only attach a URL to the last caption. Repeated titles with distinct
-    // links have no reliable text-to-item pairing.
-    var next="";
+    // Collapse adjacent image/link captions. A repeated title from separate
+    // sellers cannot establish which image or item ID belongs to either offer.
+    var next="", insert=new Map();
     for(var i=lines.length-1;i>=0;i--){
       var line=lines[i].trim();
-      if(!line)continue;
+      if(!line || /^Image \d+ of \d+$/i.test(line))continue;
       if(/^Opens in a new window or tab$/i.test(line)){
         var j=i-1;
         while(j>=0 && !lines[j].trim())j--;
         if(j<0)continue;
         line=lines[j];
       }
-      var k=title(line), values=ids.get(k);
-      if(values && values.size===1 && k!==next && !/^https?:\/\//i.test(next))
-        lines[i]+="\nhttps://www.ebay.com/itm/"+Array.from(values)[0];
+      var k=ebayCaption(line), g=byTitle.get(k);
+      if(g && k!==next){
+        if(insert.has(k) || /^https?:\/\//i.test(next))g.ambiguous=true;
+        insert.set(k,i);
+      }
       next=k;
     }
+    insert.forEach(function(i,k){
+      var g=byTitle.get(k);
+      if(g.ambiguous || g.ids.size+g.anonymous>1)return;
+      g.ids.forEach(id=>{lines[i]+="\nhttps://www.ebay.com/itm/"+id;});
+      Array.from(g.keys).slice(0,4).forEach(key=>{lines[i]+="\nhttps://i.ebayimg.com/images/g/"+key+"/s-l1200.jpg";});
+    });
     return lines.join("\n");
   }
   function parseEbayClipboard(text) {
@@ -7336,6 +7416,7 @@ function COMCScannerPanel(props) {
     return s.owned ? "owned" : s.inTransit ? "in_transit" : "not_owned";
   }
   function finishScan(rows) {
+    setPhotoBatch(n=>n+1);
     setParsed(rows);
     setApplied({}); setExpanded({}); setOpenOffers({}); setAddingIdx(null); setSeenDrops({});
     setScanTags({auto:false,sn:false,graded:false});
@@ -7791,6 +7872,7 @@ function COMCScannerPanel(props) {
           )}
         </div>
 
+        {!showInput && mode==="ebay" && photoRemaining>0 && <span role="status" className="text-[11px] text-cyan-300">Checking photos · {photoRemaining} left</span>}
         {importMessage && <div role="status" className="text-[11px] text-cyan-200 bg-cyan-950/40 border border-cyan-800 rounded p-2 mb-2">{importMessage}{Object.keys(applied).length > 0 && parsed.some(function(item){return item.parsed.recordType === "purchase";}) ? <button onClick={function(){props.setActiveTab("copies");}} className="ml-3 text-cyan-300 underline">Review purchases</button> : null}</div>}
         {mode === "ebay" && parsed.some(function(item) { return item.parsed.recordType === "purchase"; }) && <button disabled={importBusy} onClick={applyAll} className="text-[10px] px-2 py-1 mb-2 bg-cyan-700 rounded disabled:opacity-50">{importBusy ? "Importing…" : "Import matched purchases · In Transit"}</button>}
         {(showInput || parsed.some(function(item){return item.parsed.price && parsedCurrency(item.parsed) === "UNKNOWN";})) && <label className="flex items-center gap-2 text-[10px] text-gray-300 mb-2">Scan currency
@@ -8176,7 +8258,7 @@ function COMCScannerPanel(props) {
                       window.CardCatalog.isProof({product:p.product,cardSet:[p.variant,p.rawSet].filter(Boolean).join(" ")}) ||
                       /\b(?:pre[\s-]*prod(?:uction)?|PPP)\b/i.test(p.rawSet||""));
                     var photo = isExact && m.photo;
-                    var reason = !isExact && (p.matchReview || (m ? "Finish unclear" : "No checklist match"));
+                    var reason = !isExact && [item.photoStatus, p.matchReview || (m ? "Finish unclear" : "No checklist match")].filter(Boolean).join(" · ");
                     var status = !isExact ? "Unmatched" : matchedState.owned && matchedState.inTransit ? "Both" :
                       isNeed ? "Need" : matchedState.owned ? "Owned" : "Transit";
                     var badge = isPriceDrop ? "↓ Price" : isApplied ? "Added" : hasBid ? "Bid placed" :
@@ -8237,7 +8319,7 @@ function COMCScannerPanel(props) {
                               {p.listingType==="best_offer" && <span className="text-amber-300" title="Or best offer">OBO</span>}
                               {p.graded && <span className="text-pink-300">{p.graded}</span>}
                               {p.isAuto && !/auto|signature/i.test(fields.variant) && <span className="text-amber-300">AU</span>}
-                              {isExact && photo && <span className="text-cyan-300" title={p.photoByOffer?"Photo match by title, price and shipping":"Photo match by eBay item number"}>✓</span>}
+                              {isExact && photo && <span className="text-cyan-300" title={photo.reason || (p.photoByOffer?"Photo match by title, price and shipping":"Photo match by eBay item number")}>✓</span>}
                               <span className="sc-variant"><bdi dir="ltr">{reason && <span className="text-amber-300">{reason} · </span>}{fields.variant}</bdi></span>
                               {isExact && sspBadge(m.card.cardSet)}
                               {isExact && p.rawSet && p.rawSet!==fields.variant &&
@@ -8245,7 +8327,7 @@ function COMCScannerPanel(props) {
                             </button>
                             <span className="sc-quick" onClick={e=>e.stopPropagation()}>
                               {!isExact && <button className="sc-pick" aria-expanded={addingIdx===origIdx} onClick={()=>openAddForm(origIdx)}>Pick</button>}
-                              {photo && <a href={photo.url} target="_blank" rel="noopener noreferrer" title={"Card photo · eBay "+photo.item}>Photo</a>}
+                              {photo && <a href={photo.url} target="_blank" rel="noopener noreferrer" title={photo.reason || "Card photo · eBay "+photo.item}>Photo</a>}
                               {(listingUrl || (!isExact && titleSearch)) && <a href={listingUrl || titleSearch} target="_blank" rel="noopener noreferrer" title={listingUrl?"Open listing":"Search title"}>{listingUrl?"Open":"eBay"}</a>}
                               {links.map(([name,url,letter])=>url ? <a key={name} href={url} title={name} aria-label={name} target="_blank" rel="noopener noreferrer">{letter}</a> : null)}
                               {pricingEnabled && p.recordType!=="purchase" && !isTargeted && (isNeed || !isExact) && <React.Fragment>
@@ -8291,7 +8373,7 @@ function COMCScannerPanel(props) {
                                 <div className="scan-actions">
                                   {!isExact && <button onClick={function(){openAddForm(origIdx);}} className="bg-amber-800 text-white">Pick card</button>}
                                   {photo && <a href={photo.url} target="_blank" rel="noopener noreferrer">Card photo</a>}
-                                  {photo && !listingUrl && <a href={"https://www.ebay.com/itm/"+photo.item} target="_blank" rel="noopener noreferrer">Photo source · {photo.item}</a>}
+                                  {photo && photo.item && !listingUrl && <a href={"https://www.ebay.com/itm/"+photo.item} target="_blank" rel="noopener noreferrer">Photo source · {photo.item}</a>}
                                   {listingUrl && <a href={listingUrl} target="_blank" rel="noopener noreferrer">Open listing</a>}
                                   {p.source === "eBay" && p.rawSet && <a href={"https://www.ebay.com/sch/i.html?_nkw="+encodeURIComponent(p.rawSet)} target="_blank" rel="noopener noreferrer">Search title</a>}
                                   {isExact && links.concat([["Set",tcdbSearchUrl(m.card)]]).map(function(link){return link[1] ? <a key={link[0]} href={link[1]} target="_blank" rel="noopener noreferrer">{link[0]}</a> : null;})}
