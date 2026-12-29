@@ -427,3 +427,101 @@ test("a search by title alone needs an independent price, currency and postage m
     assert.equal(exact(result),quote===exactQuote?1358:null);
   }
 });
+
+test("prices following a card number and a currency stay with the right offer",()=>{
+  const rows=scanner.replay([
+    "2024 Topps Update Tyler Black #US144 US $10.99","Buy It Now",
+    "2024 Topps Update Tyler Black #US150 US $7.55","Buy It Now",
+    title+" CAD 4.25",label,"Pre-Owned","or Best Offer","+C $1.20 shipping"
+  ].join("\n"));
+  assert.deepEqual(rows.map(exact),[1299,1300,1329]);
+  assert.deepEqual(rows.map(({parsed:p})=>[p.price,p.currency,p.listingType]),[
+    ["10.99","USD","bin"],["7.55","USD","bin"],["4.25","CAD","best_offer"]
+  ]);
+  assert.equal(rows[2].parsed.condition,"Pre-Owned");
+  assert.equal(rows[2].parsed.totalPrice,"5.45");
+});
+
+test("inline postage is separate from the item price and printed serial",()=>{
+  const caption="Tyler Black 2024 Topps Update #US150 Gold 12/2024";
+  const [row]=scanner.replay(caption+" US $6.25 +US $1.25 delivery");
+  const p=row.parsed;
+  assert.equal(exact(row),1329);
+  assert.deepEqual([p.rawSet,p.serial,p.printRun],[caption,"12","2024"]);
+  assert.deepEqual([p.price,p.currency,p.shippingNum,p.shippingCurrency,p.totalPrice],
+    ["6.25","USD",1.25,"USD","7.50"]);
+});
+
+test("duplicate compact offers retain every bid, BIN, currency and delivered price",()=>{
+  const rows=scanner.replay([title+" C $4.25", "Buy It Now", "Free shipping",
+    title+" C $4.25", "Buy It Now", "Free shipping",
+    title+" C $2.50 3 bids Buy It Now US $7.00 +C $1.25 shipping"].join("\n"));
+  assert.deepEqual(rows.map(exact),[1329,1329,1329]);
+  const [group]=scanner.groupScanOffers(rows,{});
+  assert.equal(group.count,3);
+  assert.equal(group.lead.quote.amount,3.75);
+  const p=group.lead.item.parsed;
+  assert.deepEqual([p.kind,p.bids,p.currency,p.binPrice,p.binCurrency],
+    ["current_bid","3","CAD","7","USD"]);
+});
+
+test("plain eBay titles go to the Tyler matcher without a page heading, price or photo",()=>{
+  const lines=[
+    ["2026 Topps Update Series - Tyler Black #US138 Silver Crackle Foilboard",2012],
+    ["2024 Topps Update - Tyler Black #US144",1299],
+    ["#US150 Tyler Black 2024 Topps Update Gold 12/2,024",1329],
+    ["Tyler Black 2024 US-144 Green Crackle Foil /499",1335],
+    ["2024 Topps Update Chrome Tyler Black # USC 174 Blue Ray Wave /150",1102],
+    ["2024 Topps Chrome Update #USC-124 Tyler Black Refr. RC",1170],
+    ["2021 Bowman Draft Tyler Black BDC 200 Refractor",45],
+    ["2024 Bowman Chrome Tyler Black 63 Base",657],
+    ["2024 Stadium Club Tyler Black #177 Member Only",1020],
+    ["2024 Topps Update Tyler Black #US144 Jack-o-Lantern",1346],
+    ["2024 Topps Chrome Update #USC174 Tyler Black Aqua Blue Lava /175",1068],
+    ["2024 Topps Update #T89CU-91 Silver Pack Tyler Black Gold Mojo /50",1306],
+    ["2022 Topps Pro Debut Tyler Black #PD-180 Gold Autographed 7/50",493],
+    ["2022 Topps Pro Debut Tyler Black #PD-180 Gold 7/50",507]
+  ];
+  for (const [text] of lines) assert.equal(scanner.detectMode(text),"ebay",text);
+  for (const joiner of ["\n","\n5.99\n","\nC $5.99\n"," US $5.99\nBuy It Now\n"]) {
+    const batch=lines.map(([t])=>t+joiner).join("");
+    assert.equal(scanner.detectMode(batch),"ebay");
+    const rows=scanner.replay(batch);
+    assert.deepEqual(rows.map(exact),lines.map(([,id])=>id));
+    assert.ok(rows.every(r=>!r.match.photo && !r.match.override));
+    if(joiner!=="\n")assert.ok(rows.every(r=>Number(r.parsed.price)===5.99));
+  }
+  assert.equal(scanner.detectMode("2021 Leaf Flash - Flash Forward #FF-TB1\nTyler Black\n2 from $4.10"),"shop");
+  assert.equal(scanner.detectMode("#US150 Tyler Black\nLow Price: $1.25\nTotal Quantity: 3"),"sportlots");
+});
+test("shorter titles still need consistent release, number, signature, colour and run",()=>{
+  for(const t of [
+    "2024 Topps Update Tyler Black Green Crackle /499",
+    "2024 Topps Chrome Update Tyler Black Blue RayWave /150",
+    "2024 Topps Update Tyler Black #US 144 #US-150",
+    "2024 Topps Archives Tyler Black #US144",
+    "2024 Topps Update Tyler Black #US144 Silver Pack",
+    "2024 Topps Chrome Update Tyler Black USC-174 Green Lava /99",
+    "2024 Topps Update Tyler Black #T89CU-91 Gold Mojo /99",
+    "2022 Topps Pro Debut Tyler Black PD-180 IP Autographed Gold /50",
+    "2024 Topps Chrome Update Tyler Black #USC 174 2x",
+    "2024 Topps Update Tyler Black #US144 Green Crackle Foil /299"
+  ])assert.equal(exact(scanner.replay(t)[0]),null,t);
+});
+
+// Exercise the ordinary title matcher directly. This path cannot consult a
+// seller ID, a saved assignment, an image, or a price.
+for(const [format,write] of Object.entries({
+  "no hash":c=>c.product+" Tyler Black "+c.cardNumber+" "+c.cardSet,
+  "seller abbreviations":c=>"Tyler Black "+c.product+" #"+c.cardNumber+" "+c.cardSet
+    .replace(/Autographs?\b/i,"Auto").replace(/Refractors?\b/ig,"Refr.").replace(/Foilboard/ig,"Foil"),
+  "spaces in the number":c=>c.product+" # "+c.cardNumber.replace("-"," ").replace(/^(USC?S?)(\d+)$/,"$1 $2")+" "+c.cardSet+" Tyler Black",
+  "finish before release":c=>"Tyler Black Milwaukee Brewers "+c.cardSet+" "+c.product+" #"+c.cardNumber
+})){
+  test("catalogue text matches without photos or pins, "+format,()=>{
+    for(const card of scanner.cards.filter(c=>browser.CardCatalog.isChecklistCard(c))){
+      const t=write(card)+(card.copies?" /"+card.copies:"");
+      assert.equal(exact({match:scanner.matchTitle(t)}),card.id,t);
+    }
+  });
+}
